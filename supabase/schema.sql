@@ -43,3 +43,10 @@ alter publication supabase_realtime add table public.docs;
 
 -- AFTER you created your user (Authentication > Users > Add user), make it an admin:
 -- insert into public.admins (user_id) select id from auth.users where email = 'YOUR-EMAIL-HERE';
+
+-- table privileges (new Supabase projects do not grant these by default; row security above still decides who sees what)
+grant usage on schema public to anon, authenticated, service_role;
+grant select on public.docs to anon;
+grant select, insert, update, delete on public.docs to authenticated;
+grant select on public.admins to authenticated;
+grant all on public.docs, public.admins to service_role;
