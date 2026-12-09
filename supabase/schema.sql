@@ -49,4 +49,7 @@ grant usage on schema public to anon, authenticated, service_role;
 grant select on public.docs to anon;
 grant select, insert, update, delete on public.docs to authenticated;
 grant select on public.admins to authenticated;
+-- anon needs this too: the docs policies look inside admins, and Postgres checks every policy on a read (otherwise logged-out visitors get error 42501).
+-- Row security on admins still shows anon zero rows.
+grant select on public.admins to anon;
 grant all on public.docs, public.admins to service_role;

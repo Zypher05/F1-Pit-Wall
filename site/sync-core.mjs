@@ -1,0 +1,237 @@
+// Pit Wall sync core. One module, two callers:
+//   - sync/sync.mjs (GitHub Action, service key) and
+//   - the Admin screen of the page ("Update now", the signed-in admin's own session).
+// It fills in, for every season you manage (2027 onwards):
+//   calendar + session times (Jolpica), teams + drivers (Jolpica / OpenF1), pre-season testing (OpenF1),
+//   results (Jolpica) and weather (Open-Meteo). Nothing here deletes anything you entered.
+// The caller passes `io`: { get(col) -> [{path,data}], put(path,data), fetch(url) -> Response, sleep(ms), say(line), by, now() }.
+let IO = null, DRY = false, OVERWRITE = false, LOG = [], WRITES = 0;
+const FIRST_EDITABLE = 2027, pad = n => String(n).padStart(2, '0');
+const NOW = () => (IO && IO.now ? IO.now() : Date.now()), sleep = ms => IO.sleep(ms);
+function say(...a) { const l = a.join(' '); LOG.push(l); if (IO.say) IO.say(l); }
+function warnx(...a) { const l = '! ' + a.join(' '); LOG.push(l); if (IO.say) IO.say(l); }
+const dbGet = col => IO.get(col);
+async function dbPut(path, data) { if (DRY) { say('[dry] write', path); return; } await IO.put(path, data); if (!/^(log\/|w\/_status)/.test(path)) WRITES++; }
+async function logChange(what, path, before, after) {
+  const id = NOW().toString(36) + Math.random().toString(36).slice(2, 6), B = before == null ? null : JSON.stringify(before), A = after == null ? null : JSON.stringify(after);
+  await dbPut('log/' + id, { t: NOW(), by: IO.by || 'sync', what, path, before: B && B.length > 120000 ? null : B, after: A && A.length > 120000 ? null : A, big: B && B.length > 120000 ? 1 : undefined });
+}
+async function getJson(url, retry = 1) {
+  const r = await IO.fetch(url);
+  if (r.status === 429 && retry > 0) { await sleep(2500); return getJson(url, retry - 1); }
+  if (!r.ok) { if (r.status === 404) return null; throw new Error(url + ' -> ' + r.status); }
+  return r.json();
+}
+
+const ms = s => s ? Date.parse(s) : NaN;
+const DUR = { fp1: 60, fp2: 60, fp3: 60, sq: 45, sp: 40, q: 70, r: 130 }; // minutes after start before we look for results
+
+/* ---------- calendar (schedule and session times) ---------- */
+const slug = t => String(t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const COUNTRY = { Australia: 'au', Austria: 'at', Azerbaijan: 'az', Bahrain: 'bh', Belgium: 'be', Brazil: 'br', Canada: 'ca', China: 'cn', France: 'fr', Germany: 'de', Hungary: 'hu', Italy: 'it', Japan: 'jp', Mexico: 'mx', Monaco: 'mc', Netherlands: 'nl', Portugal: 'pt', Qatar: 'qa', 'Saudi Arabia': 'sa', Singapore: 'sg', Spain: 'es', Turkey: 'tr', UAE: 'ae', 'United Arab Emirates': 'ae', UK: 'gb', 'United Kingdom': 'gb', USA: 'us', 'United States': 'us', Argentina: 'ar', Korea: 'kr', Malaysia: 'my', Morocco: 'ma', Russia: 'ru', 'South Africa': 'za', Thailand: 'th', Uruguay: 'uy', Chile: 'cl', Colombia: 'co', Denmark: 'dk', Sweden: 'se', Finland: 'fi', Poland: 'pl', Ireland: 'ie', India: 'in', Indonesia: 'id' };
+const stamp = x => x && x.date && x.time ? `${x.date}T${x.time.slice(0, 5)}Z` : null; // Jolpica gives UTC times like 13:00:00Z
+const SRC = { fp1: 'FirstPractice', fp2: 'SecondPractice', fp3: 'ThirdPractice', sq: 'SprintQualifying', sp: 'Sprint', q: 'Qualifying' };
+async function zoneOf(lat, lon) { try { const j = await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m&timezone=auto`); return j && j.timezone && j.timezone !== 'GMT' ? j.timezone : 'UTC'; } catch { return 'UTC'; } }
+async function fetchCalendar(y) { const j = await getJson(`https://api.jolpi.ca/ergast/f1/${y}.json?limit=100`); return j && j.MRData && j.MRData.RaceTable && j.MRData.RaceTable.Races || []; }
+async function syncCalendar(seasons) {
+  const have = new Set(seasons.map(s => s.y)), last = Math.max(...seasons.map(s => s.y), FIRST_EDITABLE - 1);
+  // Start the next year automatically when the official calendar is out: copy teams, drivers and rules from the latest season you manage.
+  if (seasons.length) { const prev = seasons.find(s => s.y === last), ny = last + 1; if (prev && !have.has(ny)) { try { const src = await fetchCalendar(ny); if (src.length) { const doc = { y: ny, teams: JSON.parse(JSON.stringify(prev.teams || [])), drivers: JSON.parse(JSON.stringify(prev.drivers || [])), cal: [], testing: [], rules: JSON.parse(JSON.stringify(prev.rules || {})), v: 1, upd: NOW() }; await dbPut('s/' + ny, doc); await logChange(`Sync: started ${ny} from ${last}`, 's/' + ny, null, doc); say('calendar: started', ny); seasons.push(doc); } } catch (e) { warnx('calendar start', ny, e.message); } } }
+  for (const s of seasons) {
+    let src; try { await sleep(400); src = await fetchCalendar(s.y); } catch (e) { warnx('calendar', s.y, e.message); continue; }
+    if (!src.length) { say('calendar', s.y, ': not published yet'); continue; }
+    const before = JSON.parse(JSON.stringify(s.cal || [])), cal = JSON.parse(JSON.stringify(s.cal || [])), seen = new Set();
+    for (const r of src) {
+      const n = +r.round, c = r.Circuit || {}, loc = c.Location || {}, lat = loc.lat == null ? null : +loc.lat, lon = loc.long == null ? null : +loc.long, sessions = {};
+      for (const [k, f] of Object.entries(SRC)) { const t = stamp(r[f === 'SprintQualifying' && !r.SprintQualifying ? 'SprintShootout' : f]); if (t) sessions[k] = t; }
+      const rt = stamp(r); if (rt) sessions.r = rt;
+      const format = r.Sprint ? 'sprint' : 'normal'; seen.add(n);
+      let rec = cal.find(x => x.n === n);
+      if (!rec) {
+        const tz = lat != null && lon != null ? await zoneOf(lat, lon) : 'UTC'; if (!COUNTRY[loc.country]) warnx(`calendar ${s.y} round ${n}: unknown country "${loc.country}", set it under Admin > Calendar.`);
+        rec = { n, id: slug(r.raceName), name: r.raceName, circuitId: slug(c.circuitName || r.raceName), circuit: { name: c.circuitName || r.raceName, place: loc.locality || '', lat, lon, tz }, ctry: COUNTRY[loc.country] || '', tz, format, sessions: {}, laps: null }; cal.push(rec);
+      }
+      rec.format = format; rec.sessions = { ...(rec.sessions || {}) };
+      for (const k of ['fp1', 'fp2', 'fp3', 'sq', 'sp']) if (!sessions[k]) delete rec.sessions[k]; // a session that no longer exists on this weekend format
+      Object.assign(rec.sessions, sessions); // official times win; everything else (names, laps, circuit details you edited) stays as it is
+      rec.circuit = rec.circuit || {}; if (rec.circuit.lat == null && lat != null) { rec.circuit.lat = lat; rec.circuit.lon = lon; }
+      if (!rec.circuit.tz && !rec.tz && lat != null) { rec.tz = rec.circuit.tz = await zoneOf(lat, lon); }
+    }
+    for (const r of cal) if (!seen.has(r.n)) warnx(`calendar ${s.y}: round ${r.n} (${r.name}) is not in the official calendar any more. Left as is; remove it under Admin > Calendar if it was cancelled.`);
+    cal.sort((a, b) => a.n - b.n);
+    if (JSON.stringify(cal) === JSON.stringify(before.slice().sort((a, b) => a.n - b.n))) { say('calendar', s.y, ': up to date'); continue; }
+    const doc = JSON.parse(JSON.stringify(s)); doc.cal = cal; doc.v = (doc.v || 0) + 1; doc.upd = NOW();
+    await dbPut('s/' + s.y, doc); await logChange(`Sync: ${s.y} calendar and session times from Jolpica`, 's/' + s.y, s, doc); say('calendar', s.y, ': updated,', cal.length, 'rounds'); Object.assign(s, doc);
+  }
+}
+
+/* ---------- weather ---------- */
+async function syncWeather(seasons, weatherDocs) {
+  for (const s of seasons) for (const race of s.cal || []) {
+    const key = `${s.y}_${pad(race.n)}`, c = race.circuit || {}, sess = race.sessions || {};
+    if (c.lat == null || c.lon == null) continue;
+    const upcoming = Object.entries(sess).filter(([k, t]) => t && t.length > 10 && ms(t) > NOW() - 3600e3 && ms(t) < NOW() + 15.5 * 864e5);
+    if (!upcoming.length) continue;
+    try {
+      const u = `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}&hourly=temperature_2m,precipitation_probability,wind_speed_10m,cloud_cover&forecast_days=16&timezone=UTC&wind_speed_unit=kmh`;
+      const j = await getJson(u); if (!j || !j.hourly) continue; const hr = j.hourly, times = hr.time.map(t => Date.parse(t + 'Z'));
+      const hours = upcoming.map(([k, t]) => { let bi = 0, bd = 1e18; times.forEach((x, i) => { const d = Math.abs(x - ms(t)); if (d < bd) { bd = d; bi = i; } });
+        return { k, t, temp: hr.temperature_2m[bi] == null ? null : Math.round(hr.temperature_2m[bi]), pp: hr.precipitation_probability[bi] == null ? null : hr.precipitation_probability[bi], wind: hr.wind_speed_10m[bi], cloud: hr.cloud_cover[bi] }; });
+      const doc = { at: NOW(), source: 'Open-Meteo', hours };
+      await dbPut('w/' + key, doc); say('weather', key, hours.map(h => `${h.k}:${h.temp}C/${h.pp}%`).join(' '));
+    } catch (e) { warnx('weather', key, e.message); }
+    await sleep(300);
+  }
+}
+
+/* ---------- results ---------- */
+const lapMs = t => { if (!t) return null; const m = /^(?:(\d+):)?(\d+)\.(\d{1,3})$/.exec(t.trim()); if (!m) return null; return (+(m[1] || 0)) * 60000 + (+m[2]) * 1000 + +m[3].padEnd(3, '0'); };
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+function finder(roster) {
+  const byCode = {}, byLast = {}, byNum = {}; roster.forEach(d => { byCode[(d.code || '').toUpperCase()] = d; byLast[norm(d.last)] = d; if (d.number != null) byNum[d.number] = d; });
+  return e => byCode[(e.Driver.code || '').toUpperCase()] || byLast[norm(e.Driver.familyName)] || null;
+}
+const statusOf = st => /^(Finished|\+\d+ Laps?|Lapped)$/i.test(st) ? 'FIN' : /disqualif/i.test(st) ? 'DSQ' : /did not start|withdrew/i.test(st) ? 'DNS' : 'DNF';
+function raceRows(list, find, warn) {
+  const out = []; let pos = 0, fl = null; const fin = [], rest = [];
+  list.forEach(e => { const d = find(e); if (!d) { warn(e.Driver.code || e.Driver.familyName); return; } const st = statusOf(e.status); (st === 'FIN' ? fin : rest).push({ e, d, st }); if (e.FastestLap && e.FastestLap.rank === '1') fl = d.id; });
+  fin.concat(rest).forEach(({ e, d, st }) => { const p = st === 'FIN' ? ++pos : st, g = e.grid === undefined ? null : +e.grid; out.push([p, d.id, d.team || '', Number.isFinite(g) ? g : null, e.laps ? +e.laps : null, null, null, st === 'FIN' ? null : e.status, d.number]); });
+  return { rows: out, fl };
+}
+function qualiRows(list, find, warn) {
+  const out = []; list.forEach(e => { const d = find(e); if (!d) { warn(e.Driver.code || e.Driver.familyName); return; } out.push([+e.position, d.id, d.team || '', null, null, null, lapMs(e.Q3) || lapMs(e.Q2) || lapMs(e.Q1), d.number]); });
+  return out.sort((a, b) => a[0] - b[0]).map((r, i) => (r[0] = i + 1, r));
+}
+async function syncResults(seasons, raceDocs) {
+  const byKey = Object.fromEntries(raceDocs.map(d => [d.path.slice(2), d.data]));
+  for (const s of seasons) {
+    const find = finder(s.drivers || []);
+    for (const race of s.cal || []) {
+      const key = `${s.y}_${pad(race.n)}`, sess = race.sessions || {}, cur = byKey[key] ? JSON.parse(JSON.stringify(byKey[key])) : { y: s.y, n: race.n, res: {} }; cur.res = cur.res || {};
+      const due = k => sess[k] && sess[k].length > 10 && NOW() > ms(sess[k]) + DUR[k] * 60000 && (OVERWRITE || !(cur.res[k] && cur.res[k].length));
+      const todo = ['q', 'r'].concat(race.format === 'sprint' ? ['sp'] : []).filter(due); if (!todo.length) continue;
+      let changed = false; const missing = new Set(), warn = c => missing.add(c);
+      for (const k of todo) {
+        const base = `https://api.jolpi.ca/ergast/f1/${s.y}/${race.n}/`; await sleep(400);
+        try {
+          if (k === 'q') { const j = await getJson(base + 'qualifying.json'), l = j && j.MRData.RaceTable.Races[0] && j.MRData.RaceTable.Races[0].QualifyingResults; if (l && l.length) { cur.res.q = qualiRows(l, find, warn); changed = true; } }
+          else { const j = await getJson(base + (k === 'r' ? 'results.json' : 'sprint.json')), rc = j && j.MRData.RaceTable.Races[0], l = rc && (k === 'r' ? rc.Results : rc.SprintResults); if (l && l.length) { const o = raceRows(l, find, warn); cur.res[k] = o.rows; if (k === 'r') cur.fl = o.fl; changed = true; } }
+        } catch (e) { warnx('results', key, k, e.message); }
+      }
+      if (missing.size) warnx(`${key}: not in your driver list, skipped: ${[...missing].join(', ')}. Add them under Admin > Drivers.`);
+      if (changed) { cur.upd = NOW(); await dbPut('r/' + key, cur); await logChange(`Sync: round ${race.n} ${todo.join(', ')} from Jolpica`, 'r/' + key, byKey[key] || null, cur); say('results', key, todo.join(',')); }
+    }
+  }
+}
+
+
+/* ---------- teams and drivers ---------- */
+const NAT_DEMONYM = { British: 'gb', Dutch: 'nl', Monegasque: 'mc', Thai: 'th', Spanish: 'es', Australian: 'au', Finnish: 'fi', German: 'de', French: 'fr', Mexican: 'mx', Canadian: 'ca', Japanese: 'jp', Chinese: 'cn', Danish: 'dk', Italian: 'it', Brazilian: 'br', American: 'us', 'New Zealander': 'nz', Argentine: 'ar', Swiss: 'ch', Austrian: 'at', Belgian: 'be', Polish: 'pl', Russian: 'ru', Swedish: 'se', Indonesian: 'id', Hungarian: 'hu', Irish: 'ie', Estonian: 'ee' };
+const IOC = { GBR: 'gb', NED: 'nl', MON: 'mc', THA: 'th', ESP: 'es', AUS: 'au', FIN: 'fi', GER: 'de', FRA: 'fr', MEX: 'mx', CAN: 'ca', JPN: 'jp', CHN: 'cn', DEN: 'dk', ITA: 'it', BRA: 'br', USA: 'us', NZL: 'nz', ARG: 'ar', SUI: 'ch', AUT: 'at', BEL: 'be', POL: 'pl', RUS: 'ru', SWE: 'se', INA: 'id', HUN: 'hu', IRL: 'ie', EST: 'ee', BRN: 'bh', UAE: 'ae', ARE: 'ae', QAT: 'qa', KSA: 'sa', SGP: 'sg', AZE: 'az' };
+const TEAM_ALIAS = { rbf1team: 'racingbulls', visacashapprb: 'racingbulls', visacashapprbformulaone: 'racingbulls', rb: 'racingbulls', haasf1team: 'haas', alpinef1team: 'alpine', kicksauber: 'sauber', stakef1teamkicksauber: 'sauber' };
+const teamKey = n => { const k = norm(n); return TEAM_ALIAS[k] || k; };
+const tcase = s => /^[^a-z]+$/.test(s || '') ? String(s).toLowerCase().replace(/(^|[\s'-])\w/g, c => c.toUpperCase()) : s;
+function findTeam(teams, name) {
+  const k = teamKey(name); if (!k) return null;
+  return teams.find(t => teamKey(t.name) === k) || teams.find(t => { const a = teamKey(t.name); return k.length >= 4 && a.length >= 4 && (a.includes(k) || k.includes(a)); }) || null;
+}
+/* entries: [{first,last,code,number,nat,teamName,teamNat,teamColour}]. strict (testing sessions list reserve drivers too): never add a driver to a full team, never switch anyone off. */
+function applyEntries(doc, entries, strict) {
+  doc.teams = doc.teams || []; doc.drivers = doc.drivers || []; let changed = false; const present = new Set();
+  for (const e of entries) {
+    if (!e.last) continue;
+    let team = findTeam(doc.teams, e.teamName);
+    if (!team && e.teamName) { team = { id: slug(e.teamName), name: e.teamName, color: /^#[0-9a-fA-F]{6}$/.test(e.teamColour || '') ? e.teamColour : '#888888', nat: e.teamNat || '', pattern: '' }; doc.teams.push(team); changed = true; say(`roster ${doc.y}: new team ${team.name} (colour ${team.color}${team.color === '#888888' ? ', set the real colour under Admin > Teams' : ''})`); }
+    let d = doc.drivers.find(x => e.code && (x.code || '').toUpperCase() === e.code.toUpperCase()) || doc.drivers.find(x => norm(x.last) === norm(e.last));
+    if (!d) {
+      if (strict && team && doc.drivers.filter(x => x.team === team.id && x.active !== false).length >= 2) continue;
+      d = { id: slug(e.first + ' ' + e.last), first: e.first, last: e.last, code: (e.code || e.last.slice(0, 3)).toUpperCase(), number: e.number, nat: e.nat || '', team: team ? team.id : '' }; doc.drivers.push(d); changed = true; say(`roster ${doc.y}: new driver ${e.first} ${e.last} (${team ? team.name : 'no team'})`);
+    } else {
+      if (team && d.team !== team.id) { say(`roster ${doc.y}: ${d.first} ${d.last} now at ${team.name}`); d.team = team.id; changed = true; }
+      if (e.number != null && d.number !== e.number) { d.number = e.number; changed = true; }
+      if (d.active === false) { d.active = true; changed = true; }
+    }
+    present.add(d.id);
+  }
+  if (!strict) for (const t of doc.teams) { // a seat taken over: more than two active drivers in one team, the one that is not in the latest entry list goes inactive
+    const act = doc.drivers.filter(d => d.team === t.id && d.active !== false);
+    if (act.length > 2) for (const d of act.slice()) if (!present.has(d.id) && act.length > 2) { d.active = false; act.splice(act.indexOf(d), 1); changed = true; say(`roster ${doc.y}: ${d.first} ${d.last} is no longer racing for ${t.name}`); }
+  }
+  return changed;
+}
+async function entriesJolpica(y) {
+  const j = await getJson(`https://api.jolpi.ca/ergast/f1/${y}/last/results.json`), rc = j && j.MRData && j.MRData.RaceTable.Races[0];
+  if (!rc || !rc.Results || rc.Results.length < 10) return null;
+  return rc.Results.map(r => ({ first: r.Driver.givenName, last: r.Driver.familyName, code: r.Driver.code, number: r.number ? +r.number : (r.Driver.permanentNumber ? +r.Driver.permanentNumber : null), nat: NAT_DEMONYM[r.Driver.nationality] || '', teamName: r.Constructor.name, teamNat: NAT_DEMONYM[r.Constructor.nationality] || '' }));
+}
+async function entriesOpenF1(y) {
+  const ses = await getJson(`https://api.openf1.org/v1/sessions?year=${y}`); if (!ses || !ses.length) return null;
+  const started = ses.filter(s => Date.parse(s.date_start) <= NOW()).sort((a, b) => Date.parse(b.date_start) - Date.parse(a.date_start));
+  for (const s of started.slice(0, 3)) {
+    await sleep(400); const ds = await getJson(`https://api.openf1.org/v1/drivers?session_key=${s.session_key}`);
+    if (ds && ds.length >= 10) { const seen = new Set(); return ds.filter(d => !seen.has(d.driver_number) && seen.add(d.driver_number)).map(d => ({ first: tcase(d.first_name), last: tcase(d.last_name), code: d.name_acronym, number: d.driver_number, nat: IOC[d.country_code] || '', teamName: d.team_name, teamNat: '', teamColour: d.team_colour ? '#' + d.team_colour : '' })); }
+  }
+  return null;
+}
+async function syncRoster(seasons) {
+  for (const s of seasons) {
+    let entries = null, src = '', strict = false;
+    try { await sleep(400); entries = await entriesJolpica(s.y); src = 'Jolpica, latest race'; } catch (e) { warnx('roster', s.y, 'Jolpica:', e.message); }
+    if (!entries) try { await sleep(400); entries = await entriesOpenF1(s.y); src = 'OpenF1, latest session'; strict = true; } catch (e) { warnx('roster', s.y, 'OpenF1:', e.message); }
+    if (!entries || !entries.length) { say('roster', s.y, ': no entry list published yet, keeping the current teams and drivers'); continue; }
+    const doc = JSON.parse(JSON.stringify(s));
+    if (!applyEntries(doc, entries, strict)) { say('roster', s.y, ': up to date (' + src + ')'); continue; }
+    doc.v = (doc.v || 0) + 1; doc.upd = NOW(); await dbPut('s/' + s.y, doc); await logChange(`Sync: ${s.y} teams and drivers from ${src}`, 's/' + s.y, { teams: s.teams, drivers: s.drivers }, { teams: doc.teams, drivers: doc.drivers }); Object.assign(s, doc); say('roster', s.y, ': updated from', src);
+  }
+}
+
+/* ---------- pre-season testing (OpenF1 lists testing days as sessions of a "Pre-Season Testing" meeting) ---------- */
+const iso16 = t => new Date(Date.parse(t)).toISOString().slice(0, 16) + 'Z';
+async function syncTesting(seasons) {
+  for (const s of seasons) {
+    try {
+      await sleep(400); const meets = await getJson(`https://api.openf1.org/v1/meetings?year=${s.y}`);
+      const keys = new Set((meets || []).filter(m => /test|shakedown/i.test(m.meeting_name || '') || /test/i.test(m.meeting_official_name || '')).map(m => m.meeting_key));
+      if (!keys.size) { say('testing', s.y, ': no testing published yet'); continue; }
+      await sleep(400); const all = await getJson(`https://api.openf1.org/v1/sessions?year=${s.y}`);
+      const sess = (all || []).filter(x => keys.has(x.meeting_key)).sort((a, b) => Date.parse(a.date_start) - Date.parse(b.date_start));
+      const doc = JSON.parse(JSON.stringify(s)); doc.testing = doc.testing || []; let changed = false, nr = 0;
+      const roster = doc.drivers || [], byCode = {}, byNum = {}; roster.forEach(d => { byCode[(d.code || '').toUpperCase()] = d; if (d.number != null) byNum[d.number] = d; });
+      for (const x of sess) {
+        let rec = doc.testing.find(t => t.sk === x.session_key) || doc.testing.find(t => !t.sk && t.start && iso16(x.date_start).slice(0, 10) === String(t.start).slice(0, 10));
+        const label = (x.location || x.country_name || 'Testing') + ' ' + (x.session_name || 'Day');
+        if (!rec) { rec = { label, rows: [] }; doc.testing.push(rec); changed = true; say('testing', s.y, ': added', label); }
+        const patch = { sk: x.session_key, start: iso16(x.date_start), end: iso16(x.date_end), place: x.location || '', ctry: IOC[x.country_code] || rec.ctry || '', circuit: x.circuit_short_name || '', tz: undefined };
+        for (const k of ['sk', 'start', 'end', 'place', 'ctry', 'circuit']) if (patch[k] !== undefined && rec[k] !== patch[k] && (rec[k] == null || rec[k] === '' || k === 'start' || k === 'end' || k === 'sk')) { rec[k] = patch[k]; changed = true; }
+        if (Date.parse(x.date_end) + 20 * 60000 < NOW() && (OVERWRITE || !(rec.rows && rec.rows.length)) && nr < 6) {
+          nr++; await sleep(500);
+          const [ds, laps] = [await getJson(`https://api.openf1.org/v1/drivers?session_key=${x.session_key}`), (await sleep(500), await getJson(`https://api.openf1.org/v1/laps?session_key=${x.session_key}`))];
+          const code = {}; (ds || []).forEach(d => { code[d.driver_number] = d.name_acronym; });
+          const best = {}, cnt = {}; (laps || []).forEach(l => { if (!(l.lap_duration > 0)) return; const n = l.driver_number; cnt[n] = (cnt[n] || 0) + 1; if (!best[n] || l.lap_duration < best[n]) best[n] = l.lap_duration; });
+          const rows = []; for (const n of Object.keys(best)) { const d = byCode[(code[n] || '').toUpperCase()] || byNum[+n]; if (!d) { warnx('testing', s.y, label + ': driver #' + n + ' (' + (code[n] || '?') + ') is not in your driver list, skipped'); continue; } rows.push({ driver: d.id, lap: Math.round(best[n] * 1000), laps: cnt[n] }); }
+          rows.sort((a, b) => a.lap - b.lap); if (rows.length) { rec.rows = rows; changed = true; say('testing', s.y, label + ': results for', rows.length, 'drivers'); }
+        }
+      }
+      if (!changed) { say('testing', s.y, ': up to date'); continue; }
+      doc.testing.sort((a, b) => String(a.start || '9').localeCompare(String(b.start || '9')));
+      doc.v = (doc.v || 0) + 1; doc.upd = NOW(); await dbPut('s/' + s.y, doc); await logChange(`Sync: ${s.y} pre-season testing from OpenF1`, 's/' + s.y, s.testing || [], doc.testing); Object.assign(s, doc);
+    } catch (e) { warnx('testing', s.y, e.message); }
+  }
+}
+
+export const STEPS = ['calendar', 'roster', 'testing', 'results', 'weather'];
+export async function runSync(io, opts = {}) {
+  IO = io; DRY = !!opts.dry; OVERWRITE = !!opts.overwrite; LOG = []; WRITES = 0;
+  const steps = (opts.steps && opts.steps.length ? opts.steps : STEPS).filter(x => STEPS.includes(x)), errors = [];
+  const seasons = (await dbGet('s')).map(d => d.data).filter(s => s && s.y >= FIRST_EDITABLE && Array.isArray(s.cal));
+  say('seasons:', seasons.map(s => s.y).join(', ') || 'none');
+  const run = async (name, fn) => { if (!steps.includes(name)) return; try { await fn(); } catch (e) { errors.push(name + ': ' + e.message); warnx(name, 'failed:', e.message); } };
+  await run('calendar', () => syncCalendar(seasons));
+  await run('roster', () => syncRoster(seasons));
+  await run('testing', () => syncTesting(seasons));
+  await run('results', async () => syncResults(seasons, await dbGet('r')));
+  await run('weather', () => syncWeather(seasons));
+  const status = { at: NOW(), by: IO.by || 'sync', steps, changes: WRITES, errors, notes: LOG.filter(l => l[0] === '!').slice(0, 12) };
+  if (!DRY) await dbPut('w/_status', status);
+  return { log: LOG, errors, changes: WRITES, status };
+}
