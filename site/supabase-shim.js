@@ -53,18 +53,11 @@
     }
   };
 
-  /* small admin sign-in, top right */
-  function ui() {
-    var a = document.createElement('button'); a.style.cssText = 'position:fixed;top:6px;right:8px;z-index:60;font:600 11px system-ui;opacity:.55;background:none;border:0;color:inherit;cursor:pointer;padding:6px';
-    document.body.appendChild(a);
-    isAdmin().then(function (ok) { a.textContent = session ? 'Sign out' : 'Admin'; });
-    a.onclick = async function () {
-      if (session) { await sb.auth.signOut(); location.reload(); return; }
-      var bg = document.createElement('div'); bg.style.cssText = 'position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center';
-      bg.innerHTML = '<form style="background:#141a21;color:#eef2f6;padding:18px;border-radius:14px;display:flex;flex-direction:column;gap:10px;width:min(320px,90vw);font:14px system-ui"><b>Admin sign in</b><input name="e" type="email" placeholder="Email" autocomplete="username" required style="padding:10px;border-radius:8px;border:1px solid #333;background:#1b232c;color:inherit"><input name="p" type="password" placeholder="Password" autocomplete="current-password" required style="padding:10px;border-radius:8px;border:1px solid #333;background:#1b232c;color:inherit"><div class="m" style="color:#ff6b6b;min-height:16px;font-size:12px"></div><div style="display:flex;gap:8px"><button type="submit" style="flex:1;padding:10px;border-radius:8px;border:0;background:#e10600;color:#fff;font-weight:700">Sign in</button><button type="button" class="c" style="padding:10px;border-radius:8px;border:1px solid #333;background:none;color:inherit">Cancel</button></div></form>';
-      document.body.appendChild(bg); var f = bg.querySelector('form'); bg.querySelector('.c').onclick = function () { bg.remove(); };
-      f.onsubmit = async function (ev) { ev.preventDefault(); var r = await sb.auth.signInWithPassword({ email: f.e.value, password: f.p.value }); if (r.error) { bg.querySelector('.m').textContent = r.error.message; return; } location.reload(); };
-    };
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ui); else ui();
+  /* Sign-in is shown by the page itself, in the Admin tab of the bottom bar. */
+  window.PW_AUTH = {
+    ready: true,
+    session: async function () { var s = (await sb.auth.getSession()).data.session; session = s; return s; },
+    signIn: async function (email, password) { var r = await sb.auth.signInWithPassword({ email: email, password: password }); if (r.error) throw fail(r.error); },
+    signOut: async function () { await sb.auth.signOut(); }
+  };
 })();

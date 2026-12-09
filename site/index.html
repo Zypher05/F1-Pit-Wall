@@ -946,7 +946,7 @@ function buildShell() {
   var nav = h('nav', { class: 'nav', 'aria-label': 'Sections', id: 'nav' }); document.body.appendChild(h('main', { class: 'wrap', id: 'view', tabindex: '-1' })); document.body.appendChild(nav); document.body.appendChild(h('div', { id: 'layer' }));
 }
 function renderNav() {
-  var nav = $('#nav'); nav.innerHTML = ''; var tabs = TABS.slice(); if (DB.admin) tabs.push(['admin', 'Admin', 'admin']);
+  var nav = $('#nav'); nav.innerHTML = ''; var tabs = TABS.slice(); if (DB.admin || window.PW_AUTH) tabs.push(['admin', 'Admin', 'admin']);
   tabs.forEach(function (t) { nav.appendChild(h('button', { 'aria-current': S.tab === t[0] ? 'page' : null, onclick: function () { go(t[0]); } }, icon(t[2]), h('span', { text: t[1] }))); });
 }
 function go(tab) { S.tab = tab; S.sub = null; location.hash = tab; render(); window.scrollTo(0, 0); }
@@ -1326,9 +1326,26 @@ function countrySelect(val, onch) { var sel = h('select', { onchange: function (
 function fld(label, input) { return h('label', { class: 'field' }, h('span', { text: label }), input); }
 async function uploadAsset(file) { var a = await window.claude.use('assets'); if (!a) throw new Error('Uploads need the assets capability (editors only).'); var r = await a.upload(file); return r.id; }
 /* ----- Admin screen ----- */
+function adminSignIn(v) {
+  var msg = h('div', { class: 'small', style: 'color:var(--bad);min-height:18px;margin-bottom:8px', role: 'alert' }), em = h('input', { type: 'email', autocomplete: 'username', placeholder: 'Email', required: '' }), pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Password', required: '' }), go = h('button', { class: 'btn pri', type: 'submit', style: 'width:100%' }, 'Sign in');
+  var f = h('form', { class: 'card', onsubmit: async function (ev) { ev.preventDefault(); go.disabled = true; msg.textContent = ''; try { await window.PW_AUTH.signIn(em.value.trim(), pw.value); location.hash = 'admin'; location.reload(); } catch (e) { msg.textContent = e && e.message || 'Could not sign in'; go.disabled = false; } } }, h('h2', { text: 'Admin sign in' }), h('label', { class: 'field' }, 'Email', em), h('label', { class: 'field' }, 'Password', pw), msg, go);
+  v.appendChild(f); v.appendChild(h('div', { class: 'small muted', text: 'Only the owner can edit. Everyone else uses the read-only app.' }));
+}
+function adminSignOut(v) {
+  if (!window.PW_AUTH) return;
+  v.appendChild(h('button', { class: 'btn', style: 'width:100%;margin-top:16px', onclick: async function () { try { await window.PW_AUTH.signOut(); } catch (e) { } location.hash = 'now'; location.reload(); } }, 'Sign out'));
+}
 function renderAdmin(v) {
   v.appendChild(topBar('Admin'));
-  if (!DB.admin) { v.appendChild(h('div', { class: 'msg', text: 'Only the owner can edit. Viewers get the read-only app.' })); return; }
+  if (!DB.admin) {
+    if (!window.PW_AUTH) { v.appendChild(h('div', { class: 'msg', text: 'Only the owner can edit. Viewers get the read-only app.' })); return; }
+    var box = h('div'); v.appendChild(box);
+    window.PW_AUTH.session().then(function (s) { if (s) { box.appendChild(h('div', { class: 'msg', text: 'You are signed in, but this account is not an admin.' })); adminSignOut(box); } else adminSignIn(box); }, function () { adminSignIn(box); });
+    return;
+  }
+  renderAdminPanel(v); adminSignOut(v);
+}
+function renderAdminPanel(v) {
   if (!DB.db) { v.appendChild(h('div', { class: 'msg err', text: DB.err || 'The page database is not available, so nothing can be saved.' })); return; }
   var ys = adminYears(), y = S.adminYear; if (y == null || (ys.indexOf(y) < 0 && ys.length)) y = S.adminYear = ys[ys.length - 1];
   var bar = h('div', { class: 'row', style: 'margin-bottom:12px;flex-wrap:wrap' }); ys.forEach(function (yy) { bar.appendChild(h('button', { class: 'btn' + (yy === y ? ' pri' : ''), onclick: function () { S.adminYear = yy; render(); } }, String(yy))); });
