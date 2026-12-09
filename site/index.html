@@ -1339,7 +1339,7 @@ function renderAdmin(v) {
   v.appendChild(acc('Checks', ne > 0, h('div', null, errs.length ? errs.map(function (e) { return h('div', { class: 'small', style: 'padding:4px 0;color:' + (e.l === 'error' ? 'var(--bad)' : 'var(--warn)') }, (e.l === 'error' ? '✕ ' : '! ') + e.m); }) : h('div', { class: 'muted', text: 'All checks pass.' })), ne ? ne + ' to fix' : errs.length + ' notes'));
   v.appendChild(acc('Teams', false, teamsAdmin(y, doc), String((doc.teams || []).length)));
   v.appendChild(acc('Drivers', false, driversAdmin(y, doc), String((doc.drivers || []).length)));
-  v.appendChild(acc('Calendar and sessions', true, calAdmin(y, doc), String((doc.cal || []).length)));
+  v.appendChild(acc('Calendar and sessions', true, h('div', null, h('div', { class: 'small muted', style: 'margin-bottom:8px', text: 'Rounds and session times are fetched automatically from the official calendar (via Jolpica). Official times overwrite edits to session times; names, laps and other details you change are kept.' }), calAdmin(y, doc)), String((doc.cal || []).length)));
   v.appendChild(acc('Results', true, resultsAdmin(y, doc)));
   v.appendChild(acc('Scoring rules', false, rulesAdmin(y, doc)));
   v.appendChild(acc('Pre-season testing', false, testAdmin(y, doc), String((doc.testing || []).length)));
