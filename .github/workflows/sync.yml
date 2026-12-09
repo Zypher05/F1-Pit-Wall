@@ -1,4 +1,4 @@
-name: Sync weather and results
+name: Sync calendar, weather and results
 on:
   schedule:
     - cron: '*/30 * * * 0,1,5,6'   # every 30 minutes Friday to Monday (UTC)

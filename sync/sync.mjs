@@ -1,10 +1,10 @@
-// Pit Wall sync: fills in weather (Open-Meteo) and results (Jolpica) for the seasons you manage.
+// Pit Wall sync: fills in the calendar and session times (Jolpica, the Ergast successor that mirrors the official F1 calendar), weather (Open-Meteo) and results (Jolpica) for the seasons you manage.
 // Run by GitHub Actions (see .github/workflows/sync.yml) or by hand:
-//   SUPABASE_URL=... SUPABASE_SERVICE_KEY=... node sync/sync.mjs [--weather] [--results] [--overwrite] [--dry]
+//   SUPABASE_URL=... SUPABASE_SERVICE_KEY=... node sync/sync.mjs [--calendar] [--weather] [--results] [--overwrite] [--dry]
 // Needs Node 20+. The service key bypasses the database rules: keep it in GitHub secrets only, never in the page.
 const URL_ = (process.env.SUPABASE_URL || '').replace(/\/$/, ''), KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const args = new Set(process.argv.slice(2)), DRY = args.has('--dry'), OVERWRITE = args.has('--overwrite');
-const doWeather = args.has('--weather') || !args.has('--results'), doResults = args.has('--results') || !args.has('--weather');
+const any = ['--calendar', '--weather', '--results'].some(a => args.has(a)), doCalendar = args.has('--calendar') || !any, doWeather = args.has('--weather') || !any, doResults = args.has('--results') || !any;
 const FIRST_EDITABLE = 2027, NOW = () => Date.now(), pad = n => String(n).padStart(2, '0'), sleep = ms => new Promise(r => setTimeout(r, ms));
 if (!URL_ || !KEY) { console.error('Set SUPABASE_URL and SUPABASE_SERVICE_KEY.'); process.exit(1); }
 
@@ -16,6 +16,45 @@ async function getJson(url) { const r = await fetch(url, { headers: { 'User-Agen
 
 const ms = s => s ? Date.parse(s) : NaN;
 const DUR = { fp1: 60, fp2: 60, fp3: 60, sq: 45, sp: 40, q: 70, r: 130 }; // minutes after start before we look for results
+
+/* ---------- calendar (schedule and session times) ---------- */
+const slug = t => String(t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const COUNTRY = { Australia: 'au', Austria: 'at', Azerbaijan: 'az', Bahrain: 'bh', Belgium: 'be', Brazil: 'br', Canada: 'ca', China: 'cn', France: 'fr', Germany: 'de', Hungary: 'hu', Italy: 'it', Japan: 'jp', Mexico: 'mx', Monaco: 'mc', Netherlands: 'nl', Portugal: 'pt', Qatar: 'qa', 'Saudi Arabia': 'sa', Singapore: 'sg', Spain: 'es', Turkey: 'tr', UAE: 'ae', 'United Arab Emirates': 'ae', UK: 'gb', 'United Kingdom': 'gb', USA: 'us', 'United States': 'us', Argentina: 'ar', Korea: 'kr', Malaysia: 'my', Morocco: 'ma', Russia: 'ru', 'South Africa': 'za', Thailand: 'th', Uruguay: 'uy', Chile: 'cl', Colombia: 'co', Denmark: 'dk', Sweden: 'se', Finland: 'fi', Poland: 'pl', Ireland: 'ie', India: 'in', Indonesia: 'id' };
+const stamp = x => x && x.date && x.time ? `${x.date}T${x.time.slice(0, 5)}Z` : null; // Jolpica gives UTC times like 13:00:00Z
+const SRC = { fp1: 'FirstPractice', fp2: 'SecondPractice', fp3: 'ThirdPractice', sq: 'SprintQualifying', sp: 'Sprint', q: 'Qualifying' };
+async function zoneOf(lat, lon) { try { const j = await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m&timezone=auto`); return j && j.timezone && j.timezone !== 'GMT' ? j.timezone : 'UTC'; } catch { return 'UTC'; } }
+async function fetchCalendar(y) { const j = await getJson(`https://api.jolpi.ca/ergast/f1/${y}.json?limit=100`); return j && j.MRData && j.MRData.RaceTable && j.MRData.RaceTable.Races || []; }
+async function syncCalendar(seasons) {
+  const have = new Set(seasons.map(s => s.y)), last = Math.max(...seasons.map(s => s.y), FIRST_EDITABLE - 1);
+  // Start the next year automatically when the official calendar is out: copy teams, drivers and rules from the latest season you manage.
+  if (seasons.length) { const prev = seasons.find(s => s.y === last), ny = last + 1; if (prev && !have.has(ny)) { try { const src = await fetchCalendar(ny); if (src.length) { const doc = { y: ny, teams: JSON.parse(JSON.stringify(prev.teams || [])), drivers: JSON.parse(JSON.stringify(prev.drivers || [])), cal: [], testing: [], rules: JSON.parse(JSON.stringify(prev.rules || {})), v: 1, upd: NOW() }; await dbPut('s/' + ny, doc); await logChange(`Sync: started ${ny} from ${last}`, 's/' + ny, null, doc); console.log('calendar: started', ny); seasons.push(doc); } } catch (e) { console.warn('calendar start', ny, e.message); } } }
+  for (const s of seasons) {
+    let src; try { await sleep(400); src = await fetchCalendar(s.y); } catch (e) { console.warn('calendar', s.y, e.message); continue; }
+    if (!src.length) { console.log('calendar', s.y, ': not published yet'); continue; }
+    const before = JSON.parse(JSON.stringify(s.cal || [])), cal = JSON.parse(JSON.stringify(s.cal || [])), seen = new Set();
+    for (const r of src) {
+      const n = +r.round, c = r.Circuit || {}, loc = c.Location || {}, lat = loc.lat == null ? null : +loc.lat, lon = loc.long == null ? null : +loc.long, sessions = {};
+      for (const [k, f] of Object.entries(SRC)) { const t = stamp(r[f === 'SprintQualifying' && !r.SprintQualifying ? 'SprintShootout' : f]); if (t) sessions[k] = t; }
+      const rt = stamp(r); if (rt) sessions.r = rt;
+      const format = r.Sprint ? 'sprint' : 'normal'; seen.add(n);
+      let rec = cal.find(x => x.n === n);
+      if (!rec) {
+        const tz = lat != null && lon != null ? await zoneOf(lat, lon) : 'UTC'; if (!COUNTRY[loc.country]) console.warn(`calendar ${s.y} round ${n}: unknown country "${loc.country}", set it under Admin > Calendar.`);
+        rec = { n, id: slug(r.raceName), name: r.raceName, circuitId: slug(c.circuitName || r.raceName), circuit: { name: c.circuitName || r.raceName, place: loc.locality || '', lat, lon, tz }, ctry: COUNTRY[loc.country] || '', tz, format, sessions: {}, laps: null }; cal.push(rec);
+      }
+      rec.format = format; rec.sessions = { ...(rec.sessions || {}) };
+      for (const k of ['fp1', 'fp2', 'fp3', 'sq', 'sp']) if (!sessions[k]) delete rec.sessions[k]; // a session that no longer exists on this weekend format
+      Object.assign(rec.sessions, sessions); // official times win; everything else (names, laps, circuit details you edited) stays as it is
+      rec.circuit = rec.circuit || {}; if (rec.circuit.lat == null && lat != null) { rec.circuit.lat = lat; rec.circuit.lon = lon; }
+      if (!rec.circuit.tz && !rec.tz && lat != null) { rec.tz = rec.circuit.tz = await zoneOf(lat, lon); }
+    }
+    for (const r of cal) if (!seen.has(r.n)) console.warn(`calendar ${s.y}: round ${r.n} (${r.name}) is not in the official calendar any more. Left as is; remove it under Admin > Calendar if it was cancelled.`);
+    cal.sort((a, b) => a.n - b.n);
+    if (JSON.stringify(cal) === JSON.stringify(before.slice().sort((a, b) => a.n - b.n))) { console.log('calendar', s.y, ': up to date'); continue; }
+    const doc = JSON.parse(JSON.stringify(s)); doc.cal = cal; doc.v = (doc.v || 0) + 1; doc.upd = NOW();
+    await dbPut('s/' + s.y, doc); await logChange(`Sync: ${s.y} calendar and session times from Jolpica`, 's/' + s.y, s, doc); console.log('calendar', s.y, ': updated,', cal.length, 'rounds'); Object.assign(s, doc);
+  }
+}
 
 /* ---------- weather ---------- */
 async function syncWeather(seasons, weatherDocs) {
@@ -77,6 +116,7 @@ async function syncResults(seasons, raceDocs) {
 }
 
 const seasons = (await dbGet('s')).map(d => d.data).filter(s => s && s.y >= FIRST_EDITABLE && Array.isArray(s.cal));
+if (doCalendar) await syncCalendar(seasons);
 console.log('seasons:', seasons.map(s => s.y).join(', ') || 'none');
 if (doWeather) await syncWeather(seasons);
 if (doResults) await syncResults(seasons, await dbGet('r'));
