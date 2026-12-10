@@ -28,6 +28,16 @@ Sources: Jolpica (Ergast successor; calendar, session times, entries, results), 
 
 Run one step by hand: `node sync/sync.mjs --calendar` (or `--roster`, `--testing`, `--results`, `--weather`; `--dry` to only print).
 
+## Insights (version 1.2)
+
+- **Title scenarios** (Forecast and Season): exact margins needed to clinch at the next round, who can still win, eliminations, and a position table for the leader.
+- **Forecast accuracy** (Season): the current model re-run before every finished race using only earlier results, before the weekend and with the grid. Runs in the browser worker.
+- **Data freshness**: the Now tab warns when the automatic update is late, a sync step failed, or a race result is missing 5 hours after the start; the footer of every tab shows the same line.
+- **Form, last 5 races**, **other points systems** and **penalty points / power units** (Season). Penalty points and power-unit elements have no public feed: enter them under Admin, Penalty points and power units.
+- **Race page**: places gained or lost per driver, a grid-to-flag card, and on request a lap chart and tyre strategy from OpenF1 (2023 onwards, fetched by the browser).
+- **Team profile**: season-long teammate head-to-head.
+- **Calendar**: Download .ics on the Season tab, and for database seasons a subscription that follows schedule changes. The feed is the Supabase edge function `supabase/functions/calendar` (deployed with JWT verification off, because calendar apps cannot send a key): `webcal://<project>.supabase.co/functions/v1/calendar?year=2027`. Redeploy after changes with `supabase functions deploy calendar --no-verify-jwt`.
+
 ## Things to know
 
 - Tested against stand-ins for Supabase, Jolpica, OpenF1 and Open-Meteo, not against the live services. Check the first sync log (Actions tab, or the output in Admin after Update now).
