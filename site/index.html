@@ -573,7 +573,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api; else 
 <script>var FITTED_PARAMS={"sigR":0.5,"sigQ":0.6,"sigTR":0.1,"aD":1.5,"carry":0.5,"wTrack":0,"kTeam":1,"muTeam":-0.4,"pSC":0.2,"scMult":1.2,"kRelD":5,"wGrid":0.6,"relMix":0.8,"kRelT":10,"wFpQ":0.7,"wSqQ":0.4,"wSpQ":0.2,"wFpR":0.3,"wSqR":0,"wSpR":0.35};
 'use strict';
 /* ===== Pit Wall core: helpers, data layers, standings engine ===== */
-var VERSION = '1.2';
+var BUILD = 1; // bump with every release; the label shows the season F1 is in, e.g. 2027.1
+function versionLabel() { var y; try { y = activeYear(); } catch (e) { } return (y || new Date().getFullYear()) + '.' + BUILD; }
 var NOW = function () { return window.__NOW ? window.__NOW() : Date.now(); };
 var $ = function (s, r) { return (r || document).querySelector(s); };
 function h(tag, props) {
@@ -651,7 +652,10 @@ async function initDb() {
   } catch (e) { DB.err = 'The page database is unavailable (' + (e && e.code || e) + ').'; clearTimeout(timer); DB.ready = true; fireDb(); }
 }
 function applyDb() { DB.seasons = DB._s || {}; DB.races = DB._r || {}; DB.seasonCache = {}; fireDb(); }
-async function dbSet(path, data) { if (!DB.db) throw new Error('No database'); await DB.db.doc(path).set(JSON.parse(JSON.stringify(data))); }
+async function dbSet(path, data, cas) { // cas = { v: stored version, f: 'v' | 'upd' }: write only if the stored copy is still the one we started from
+  if (!DB.db) throw new Error('No database'); var d = DB.db.doc(path), body = JSON.parse(JSON.stringify(data));
+  if (cas && d.setIf) await d.setIf(body, cas.v, cas.f); else await d.set(body);
+}
 async function dbDel(path) { if (!DB.db) throw new Error('No database'); await DB.db.doc(path).delete(); }
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 async function logChange(what, path, before, after) {
@@ -662,14 +666,16 @@ async function logChange(what, path, before, after) {
 }
 async function writeDoc(path, data, what) { // single write path for every admin change: logs before/after
   var cur = path.split('/'), col = cur[0], id = cur[1], before = (col === 's' ? DB.seasons : col === 'r' ? DB.races : {})[id] || null;
-  if (data === null) await dbDel(path); else await dbSet(path, data);
+  var cas = null; if (col === 's' || col === 'r') { var f = col === 's' ? 'v' : 'upd'; cas = { f: f, v: before ? before[f] : null }; if (before && before[f] == null) cas = null; }
+  if (data === null) await dbDel(path); else await dbSet(path, data, cas);
   await logChange(what, path, before, data);
 }
 async function undoLog(entry) {
   var cur = entry.path.split('/'), col = cur[0], id = cur[1], now = (col === 's' ? DB.seasons : DB.races)[id] || null;
   var before = entry.before ? JSON.parse(entry.before) : null;
   if (entry.big && !before) throw new Error('This change was too large to keep an undo copy.');
-  if (before === null) await dbDel(entry.path); else await dbSet(entry.path, before);
+  var f2 = col === 's' ? 'v' : 'upd', cas2 = (col === 's' || col === 'r') && now && now[f2] != null ? { f: f2, v: now[f2] } : null;
+  if (before === null) await dbDel(entry.path); else { if (before && (col === 's' || col === 'r')) before[f2] = f2 === 'v' ? ((now && +now.v) || 0) + 1 : NOW(); /* the restored copy gets a newer token, so a stale editor cannot overwrite it */ await dbSet(entry.path, before, cas2); }
   await logChange('Undo: ' + entry.what, entry.path, now, before);
 }
 
@@ -1332,7 +1338,7 @@ function openSettings() {
     body.appendChild(h('h2', { class: 'muted small', style: 'margin-top:16px', text: 'DATA' })); var seasons = Object.keys(BAKED.seasons).length;
     body.appendChild(h('div', { class: 'small muted', text: 'Seasons up to ' + BAKED.last + ' are built in (F1DB, CC BY 4.0, read-only). ' + (isEditable(newestYear()) ? 'Later seasons come from the page database.' : 'No later season has been set up.') + ' Font: Titillium Web. Team colours are the F1 broadcast palette, not verified against an official page.' }));
     var out = h('div', { class: 'small', style: 'margin-top:8px' }); body.appendChild(h('button', { class: 'btn sm', style: 'margin-top:8px', onclick: async function () { out.textContent = 'Loading all seasons…'; try { for (var d = 1950; d <= 2020; d += 10) await ensureYear(d); var ok = 0, dag = 0, bad = []; for (var y = 1950; y <= BAKED.last; y++) { var s = getSeason(y); if (!s) continue; var c = selfCheck(s); if (c.ok) ok++; if (c.dagger) dag++; if (!c.ok) bad.push(y); } out.textContent = 'Self-check: ' + ok + ' seasons reconcile exactly with their results (' + dag + ' use official best-results totals, marked †).' + (bad.length ? ' Not reconciled: ' + bad.join(', ') : ''); } catch (e) { out.textContent = 'Could not load every season: ' + e.message; } } }, 'Run self-check on all seasons')); body.appendChild(out);
-    body.appendChild(h('button', { class: 'btn ghost sm', style: 'margin-top:16px', onclick: function () { devTaps++; if (devTaps >= 5) { devTaps = 0; bg._close(); openDev(); } }, text: 'Version ' + VERSION }));
+    body.appendChild(h('button', { class: 'btn ghost sm', style: 'margin-top:16px', onclick: function () { devTaps++; if (devTaps >= 5) { devTaps = 0; bg._close(); openDev(); } }, text: 'Version ' + versionLabel() }));
   } draw(); var bg = sheet('Settings', body);
 }
 /* ----- Live (manual) ----- */
@@ -1698,7 +1704,9 @@ async function runAdminSync(steps, say) {
   var mod = await import('./sync-core.mjs');
   var io = { by: 'admin', say: say || function () { }, now: NOW, sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); }, fetch: function (u) { return fetch(u); },
     get: async function (col) { var sn = await DB.db.collection(col).get(); return sn.docs.map(function (d) { return { path: col + '/' + d.id, data: d.data() }; }); },
-    put: function (p, d) { return dbSet(p, d); } };
+    getOne: async function (p) { var sn = await DB.db.doc(p).get(); return sn && sn.exists ? sn.data() : null; },
+    put: function (p, d) { return dbSet(p, d); },
+    putIf: async function (p, d, expect, field) { try { await DB.db.doc(p).setIf(JSON.parse(JSON.stringify(d)), expect, field); return true; } catch (e) { if (e && e.code === 'conflict') return false; throw e; } } };
   return mod.runSync(io, { steps: steps });
 }
 function adminSyncRun(steps, label) { toast('Updating ' + label.toLowerCase() + '…'); return runAdminSync(steps).then(function (r) { toast(r.errors.length ? 'Updated with errors: ' + r.errors[0] : (r.changes ? label + ' updated (' + r.changes + ' change' + (r.changes > 1 ? 's' : '') + ')' : label + ' already up to date')); render(); }, function (e) { toast('Update failed: ' + (e && e.message || e)); }); }

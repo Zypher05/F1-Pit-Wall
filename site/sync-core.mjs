@@ -23,6 +23,22 @@ async function getJson(url, retry = 1) {
   return r.json();
 }
 
+/* Safe season writes: a season is written only if nobody changed it since it was read (compare-and-set on its version number).
+   On a conflict the season is read again and the change is made again on the fresh copy, so an edit made in Admin while a sync runs is never lost.
+   mutate(doc) changes the copy and returns true when it changed something. */
+const clone = x => JSON.parse(JSON.stringify(x));
+async function readSeason(y) { return IO.getOne ? IO.getOne('s/' + y) : ((await dbGet('s')).map(d => d.data).find(x => x && x.y === y) || null); }
+async function updateSeason(y, what, mutate, base) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const cur = attempt === 0 && base ? base : await readSeason(y); if (!cur) return null;
+    const doc = clone(cur); if (!(await mutate(doc))) return cur;
+    doc.v = (cur.v || 0) + 1; doc.upd = NOW();
+    if (DRY) { say('[dry] write s/' + y); return doc; }
+    if (await IO.putIf('s/' + y, doc, cur.v == null ? undefined : cur.v, 'v')) { WRITES++; await logChange(what, 's/' + y, cur, doc); return doc; }
+    warnx(`${y} was changed while the sync ran (attempt ${attempt + 1}), reading it again`); await sleep(600);
+  }
+  throw new Error(`season ${y} kept changing, will try again next run`);
+}
 const ms = s => s ? Date.parse(s) : NaN;
 const DUR = { fp1: 60, fp2: 60, fp3: 60, sq: 45, sp: 40, q: 70, r: 130 }; // minutes after start before we look for results
 
@@ -59,36 +75,38 @@ const sameRace = (rec, r) => norm(rec.name) === norm(r.name) || (rec.circuit && 
 async function syncCalendar(seasons) {
   const have = new Set(seasons.map(s => s.y)), last = Math.max(...seasons.map(s => s.y), FIRST_EDITABLE - 1);
   // Start the next year automatically when its calendar is out: copy teams, drivers and rules from the latest season you manage.
-  if (seasons.length) { const prev = seasons.find(s => s.y === last), ny = last + 1; if (prev && !have.has(ny)) { try { const c = await fetchCalendar(ny); if (c.races.length) { const doc = { y: ny, teams: JSON.parse(JSON.stringify(prev.teams || [])), drivers: JSON.parse(JSON.stringify(prev.drivers || [])), cal: [], testing: [], rules: JSON.parse(JSON.stringify(prev.rules || {})), v: 1, upd: NOW() }; await dbPut('s/' + ny, doc); await logChange(`Sync: started ${ny} from ${last}`, 's/' + ny, null, doc); say('calendar: started', ny); seasons.push(doc); } } catch (e) { warnx('calendar start', ny, e.message); } } }
+  if (seasons.length) { const prev = seasons.find(s => s.y === last), ny = last + 1; if (prev && !have.has(ny)) { try { const c = await fetchCalendar(ny); if (c.races.length) { const doc = { y: ny, teams: clone(prev.teams || []), drivers: clone(prev.drivers || []), cal: [], testing: [], rules: clone(prev.rules || {}), v: 1, upd: NOW() }; if (DRY) say('[dry] start', ny); else if (await IO.putIf('s/' + ny, doc, null, 'v')) { WRITES++; await logChange(`Sync: started ${ny} from ${last}`, 's/' + ny, null, doc); say('calendar: started', ny); seasons.push(doc); } } } catch (e) { warnx('calendar start', ny, e.message); } } }
   for (const s of seasons) {
     let c; try { await sleep(400); c = await fetchCalendar(s.y); } catch (e) { warnx('calendar', s.y, e.message); continue; }
     if (!c.races.length) { say('calendar', s.y, ': not published yet (Jolpica and OpenF1 have no rounds)'); continue; }
-    const before = JSON.parse(JSON.stringify(s.cal || [])), cal = JSON.parse(JSON.stringify(s.cal || [])), seen = new Set();
-    for (const r of c.races) {
-      seen.add(r.n); let rec = cal.find(x => x.n === r.n);
-      if (rec && !sameRace(rec, r)) { // the order changed: only replace a round that has not been raced yet
-        const when = rec.sessions && rec.sessions.r ? Date.parse(rec.sessions.r) : Infinity;
-        if (when > NOW()) { warnx(`calendar ${s.y} round ${r.n}: was ${rec.name}, now ${r.name}. Replaced (names and laps you set for the old round are gone).`); cal.splice(cal.indexOf(rec), 1); rec = null; }
-        else { warnx(`calendar ${s.y} round ${r.n}: the source says ${r.name} but ${rec.name} has already been raced. Left as is.`); continue; }
+    const out = await updateSeason(s.y, `Sync: ${s.y} calendar and session times from ${c.src}`, async doc => {
+      const before = JSON.stringify((doc.cal || []).slice().sort((a, b) => a.n - b.n)), cal = doc.cal = doc.cal || [], seen = new Set();
+      for (const r of c.races) {
+        seen.add(r.n); let rec = cal.find(x => x.n === r.n);
+        if (rec && rec.lock) continue; // you locked this round: the sync leaves it alone
+        if (rec && !sameRace(rec, r)) { // the order changed: only replace a round that has not been raced yet
+          const when = rec.sessions && rec.sessions.r ? Date.parse(rec.sessions.r) : Infinity;
+          if (when > NOW()) { warnx(`calendar ${s.y} round ${r.n}: was ${rec.name}, now ${r.name}. Replaced (names and laps you set for the old round are gone).`); cal.splice(cal.indexOf(rec), 1); rec = null; }
+          else { warnx(`calendar ${s.y} round ${r.n}: the source says ${r.name} but ${rec.name} has already been raced. Left as is.`); continue; }
+        }
+        if (!rec) {
+          let g = r.lat != null && r.lon != null ? { lat: r.lat, lon: r.lon, tz: await zoneOf(r.lat, r.lon) } : await geocode(r);
+          if (!g) warnx(`calendar ${s.y} round ${r.n} (${r.name}): no coordinates found, so no weather. Set them under Admin > Calendar.`);
+          if (!r.ctry) warnx(`calendar ${s.y} round ${r.n} (${r.name}): unknown country "${r.countryName}", set it under Admin > Calendar.`);
+          rec = { n: r.n, id: slug(r.name), name: r.name, circuitId: slug(r.circuitName), circuit: { name: r.circuitName, place: r.place, lat: g ? g.lat : null, lon: g ? g.lon : null, tz: g ? g.tz : 'UTC' }, ctry: r.ctry, tz: g ? g.tz : 'UTC', format: r.format, sessions: {}, laps: null }; cal.push(rec);
+        }
+        rec.format = r.format; rec.sessions = { ...(rec.sessions || {}) };
+        for (const k of ['fp1', 'fp2', 'fp3', 'sq', 'sp']) if (!r.sessions[k]) delete rec.sessions[k]; // a session that no longer exists on this weekend format
+        Object.assign(rec.sessions, r.sessions); // official times win; everything else (names, laps, circuit details you edited) stays as it is
+        if (c.src === 'OpenF1') rec.prov = true; else delete rec.prov; // OpenF1's schedule is provisional until Jolpica lists the season
+        rec.circuit = rec.circuit || {}; if (rec.circuit.lat == null && r.lat != null) { rec.circuit.lat = r.lat; rec.circuit.lon = r.lon; }
+        if (!rec.ctry && r.ctry) rec.ctry = r.ctry;
+        if (!rec.circuit.tz && !rec.tz && rec.circuit.lat != null) { rec.tz = rec.circuit.tz = await zoneOf(rec.circuit.lat, rec.circuit.lon); }
       }
-      if (!rec) {
-        let g = r.lat != null && r.lon != null ? { lat: r.lat, lon: r.lon, tz: await zoneOf(r.lat, r.lon) } : await geocode(r);
-        if (!g) warnx(`calendar ${s.y} round ${r.n} (${r.name}): no coordinates found, so no weather. Set them under Admin > Calendar.`);
-        if (!r.ctry) warnx(`calendar ${s.y} round ${r.n} (${r.name}): unknown country "${r.countryName}", set it under Admin > Calendar.`);
-        rec = { n: r.n, id: slug(r.name), name: r.name, circuitId: slug(r.circuitName), circuit: { name: r.circuitName, place: r.place, lat: g ? g.lat : null, lon: g ? g.lon : null, tz: g ? g.tz : 'UTC' }, ctry: r.ctry, tz: g ? g.tz : 'UTC', format: r.format, sessions: {}, laps: null }; cal.push(rec);
-      }
-      rec.format = r.format; rec.sessions = { ...(rec.sessions || {}) };
-      for (const k of ['fp1', 'fp2', 'fp3', 'sq', 'sp']) if (!r.sessions[k]) delete rec.sessions[k]; // a session that no longer exists on this weekend format
-      Object.assign(rec.sessions, r.sessions); // official times win; everything else (names, laps, circuit details you edited) stays as it is
-      rec.circuit = rec.circuit || {}; if (rec.circuit.lat == null && r.lat != null) { rec.circuit.lat = r.lat; rec.circuit.lon = r.lon; }
-      if (!rec.ctry && r.ctry) rec.ctry = r.ctry;
-      if (!rec.circuit.tz && !rec.tz && rec.circuit.lat != null) { rec.tz = rec.circuit.tz = await zoneOf(rec.circuit.lat, rec.circuit.lon); }
-    }
-    for (const r of cal) if (!seen.has(r.n)) warnx(`calendar ${s.y}: round ${r.n} (${r.name}) is not in the ${c.src} calendar any more. Left as is; remove it under Admin > Calendar if it was cancelled.`);
-    cal.sort((a, b) => a.n - b.n);
-    if (JSON.stringify(cal) === JSON.stringify(before.slice().sort((a, b) => a.n - b.n))) { say('calendar', s.y, ': up to date (' + c.src + ')'); continue; }
-    const doc = JSON.parse(JSON.stringify(s)); doc.cal = cal; doc.v = (doc.v || 0) + 1; doc.upd = NOW();
-    await dbPut('s/' + s.y, doc); await logChange(`Sync: ${s.y} calendar and session times from ${c.src}`, 's/' + s.y, s, doc); say('calendar', s.y, ': updated from', c.src + ',', cal.length, 'rounds'); Object.assign(s, doc);
+      for (const r of cal) if (!seen.has(r.n)) warnx(`calendar ${s.y}: round ${r.n} (${r.name}) is not in the ${c.src} calendar any more. Left as is; remove it under Admin > Calendar if it was cancelled.`);
+      cal.sort((a, b) => a.n - b.n); return JSON.stringify(cal) !== before;
+    }, s);
+    if (out && out !== s) { Object.assign(s, out); say('calendar', s.y, ': updated from', c.src + ',', (out.cal || []).length, 'rounds'); } else say('calendar', s.y, ': up to date (' + c.src + ')');
   }
 }
 
@@ -129,6 +147,17 @@ function qualiRows(list, find, warn) {
   const out = []; list.forEach(e => { const d = find(e); if (!d) { warn(e.Driver.code || e.Driver.familyName); return; } out.push([+e.position, d.id, d.team || '', null, null, null, lapMs(e.Q3) || lapMs(e.Q2) || lapMs(e.Q1), d.number]); });
   return out.sort((a, b) => a[0] - b[0]).map((r, i) => (r[0] = i + 1, r));
 }
+async function writeResult(key, y, n, got, todo, base, what) { // fills only what is still empty at write time; never replaces a result entered meanwhile
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const fresh = attempt === 0 ? base : (IO.getOne ? await IO.getOne('r/' + key) : null), doc = fresh ? clone(fresh) : { y, n, res: {} }; doc.res = doc.res || {}; let any = false;
+    for (const k of todo) if (got[k] && got[k].length && (OVERWRITE || !(doc.res[k] && doc.res[k].length))) { doc.res[k] = got[k]; any = true; }
+    if (!any) return false; doc.upd = NOW();
+    if (DRY) { say('[dry] write r/' + key); return true; }
+    if (await IO.putIf('r/' + key, doc, fresh ? fresh.upd : null, 'upd')) { WRITES++; await logChange(what, 'r/' + key, fresh, doc); return true; }
+    warnx(`results ${key} changed while the sync ran, checking again`); await sleep(600);
+  }
+  return false;
+}
 async function syncResults(seasons, raceDocs) {
   const byKey = Object.fromEntries(raceDocs.map(d => [d.path.slice(2), d.data]));
   for (const s of seasons) {
@@ -146,7 +175,7 @@ async function syncResults(seasons, raceDocs) {
         } catch (e) { warnx('results', key, k, e.message); }
       }
       if (missing.size) warnx(`${key}: not in your driver list, skipped: ${[...missing].join(', ')}. Add them under Admin > Drivers.`);
-      if (changed) { cur.upd = NOW(); await dbPut('r/' + key, cur); await logChange(`Sync: round ${race.n} ${todo.join(', ')} from Jolpica`, 'r/' + key, byKey[key] || null, cur); say('results', key, todo.join(',')); }
+      if (changed) { const got = cur.res; if (await writeResult(key, s.y, race.n, got, todo, byKey[key] || null, `Sync: round ${race.n} ${todo.join(', ')} from Jolpica`)) say('results', key, todo.join(',')); }
     }
   }
 }
@@ -206,9 +235,8 @@ async function syncRoster(seasons) {
     try { await sleep(400); entries = await entriesJolpica(s.y); src = 'Jolpica, latest race'; } catch (e) { warnx('roster', s.y, 'Jolpica:', e.message); }
     if (!entries) try { await sleep(400); entries = await entriesOpenF1(s.y); src = 'OpenF1, latest session'; strict = true; } catch (e) { warnx('roster', s.y, 'OpenF1:', e.message); }
     if (!entries || !entries.length) { say('roster', s.y, ': no entry list published yet, keeping the current teams and drivers'); continue; }
-    const doc = JSON.parse(JSON.stringify(s));
-    if (!applyEntries(doc, entries, strict)) { say('roster', s.y, ': up to date (' + src + ')'); continue; }
-    doc.v = (doc.v || 0) + 1; doc.upd = NOW(); await dbPut('s/' + s.y, doc); await logChange(`Sync: ${s.y} teams and drivers from ${src}`, 's/' + s.y, { teams: s.teams, drivers: s.drivers }, { teams: doc.teams, drivers: doc.drivers }); Object.assign(s, doc); say('roster', s.y, ': updated from', src);
+    const out = await updateSeason(s.y, `Sync: ${s.y} teams and drivers from ${src}`, doc => applyEntries(doc, entries, strict), s);
+    if (out && out !== s) { Object.assign(s, out); say('roster', s.y, ': updated from', src); } else say('roster', s.y, ': up to date (' + src + ')');
   }
 }
 
@@ -221,26 +249,29 @@ async function syncTesting(seasons) {
       if (!keys.size) { say('testing', s.y, ': no testing published yet'); continue; }
       await sleep(400); const all = await getJson(`https://api.openf1.org/v1/sessions?year=${s.y}`);
       const sess = (all || []).filter(x => keys.has(x.meeting_key)).sort((a, b) => Date.parse(a.date_start) - Date.parse(b.date_start));
-      const doc = JSON.parse(JSON.stringify(s)); doc.testing = doc.testing || []; let changed = false, nr = 0;
-      const roster = doc.drivers || [], byCode = {}, byNum = {}; roster.forEach(d => { byCode[(d.code || '').toUpperCase()] = d; if (d.number != null) byNum[d.number] = d; });
-      for (const x of sess) {
-        let rec = doc.testing.find(t => t.sk === x.session_key) || doc.testing.find(t => !t.sk && t.start && iso16(x.date_start).slice(0, 10) === String(t.start).slice(0, 10));
-        const label = (x.location || x.country_name || 'Testing') + ' ' + (x.session_name || 'Day');
-        if (!rec) { rec = { label, rows: [] }; doc.testing.push(rec); changed = true; say('testing', s.y, ': added', label); }
-        const patch = { sk: x.session_key, start: iso16(x.date_start), end: iso16(x.date_end), place: x.location || '', ctry: IOC[x.country_code] || rec.ctry || '', circuit: x.circuit_short_name || '', tz: undefined };
-        for (const k of ['sk', 'start', 'end', 'place', 'ctry', 'circuit']) if (patch[k] !== undefined && rec[k] !== patch[k] && (rec[k] == null || rec[k] === '' || k === 'start' || k === 'end' || k === 'sk')) { rec[k] = patch[k]; changed = true; }
-        if (Date.parse(x.date_end) + 20 * 60000 < NOW() && (OVERWRITE || !(rec.rows && rec.rows.length)) && nr < 6) {
-          nr++; await sleep(500);
-          const [ds, laps] = [await getJson(`https://api.openf1.org/v1/drivers?session_key=${x.session_key}`), (await sleep(500), await getJson(`https://api.openf1.org/v1/laps?session_key=${x.session_key}`))];
-          const code = {}; (ds || []).forEach(d => { code[d.driver_number] = d.name_acronym; });
-          const best = {}, cnt = {}; (laps || []).forEach(l => { if (!(l.lap_duration > 0)) return; const n = l.driver_number; cnt[n] = (cnt[n] || 0) + 1; if (!best[n] || l.lap_duration < best[n]) best[n] = l.lap_duration; });
-          const rows = []; for (const n of Object.keys(best)) { const d = byCode[(code[n] || '').toUpperCase()] || byNum[+n]; if (!d) { warnx('testing', s.y, label + ': driver #' + n + ' (' + (code[n] || '?') + ') is not in your driver list, skipped'); continue; } rows.push({ driver: d.id, lap: Math.round(best[n] * 1000), laps: cnt[n] }); }
-          rows.sort((a, b) => a.lap - b.lap); if (rows.length) { rec.rows = rows; changed = true; say('testing', s.y, label + ': results for', rows.length, 'drivers'); }
+      const fetched = {}; // lap data is downloaded once even if the write has to be retried
+      const out = await updateSeason(s.y, `Sync: ${s.y} pre-season testing from OpenF1`, async doc => {
+        doc.testing = doc.testing || []; let changed = false, nr = 0;
+        const roster = doc.drivers || [], byCode = {}, byNum = {}; roster.forEach(d => { byCode[(d.code || '').toUpperCase()] = d; if (d.number != null) byNum[d.number] = d; });
+        for (const x of sess) {
+          let rec = doc.testing.find(t => t.sk === x.session_key) || doc.testing.find(t => !t.sk && t.start && iso16(x.date_start).slice(0, 10) === String(t.start).slice(0, 10));
+          if (rec && rec.lock) continue; // locked: you manage this day yourself
+          const label = (x.location || x.country_name || 'Testing') + ' ' + (x.session_name || 'Day');
+          if (!rec) { rec = { label, rows: [] }; doc.testing.push(rec); changed = true; say('testing', s.y, ': added', label); }
+          const patch = { sk: x.session_key, start: iso16(x.date_start), end: iso16(x.date_end), place: x.location || '', ctry: IOC[x.country_code] || rec.ctry || '', circuit: x.circuit_short_name || '' };
+          for (const k of ['sk', 'start', 'end', 'place', 'ctry', 'circuit']) if (patch[k] !== undefined && rec[k] !== patch[k] && (rec[k] == null || rec[k] === '' || k === 'start' || k === 'end' || k === 'sk')) { rec[k] = patch[k]; changed = true; }
+          if (Date.parse(x.date_end) + 20 * 60000 < NOW() && (OVERWRITE || !(rec.rows && rec.rows.length)) && nr < 6) {
+            nr++; if (!fetched[x.session_key]) { await sleep(500); const ds = await getJson(`https://api.openf1.org/v1/drivers?session_key=${x.session_key}`); await sleep(500); fetched[x.session_key] = { ds, laps: await getJson(`https://api.openf1.org/v1/laps?session_key=${x.session_key}`) }; }
+            const { ds, laps } = fetched[x.session_key], code = {}; (ds || []).forEach(d => { code[d.driver_number] = d.name_acronym; });
+            const best = {}, cnt = {}; (laps || []).forEach(l => { if (!(l.lap_duration > 0)) return; const n = l.driver_number; cnt[n] = (cnt[n] || 0) + 1; if (!best[n] || l.lap_duration < best[n]) best[n] = l.lap_duration; });
+            const rows = []; for (const n of Object.keys(best)) { const d = byCode[(code[n] || '').toUpperCase()] || byNum[+n]; if (!d) { warnx('testing', s.y, label + ': driver #' + n + ' (' + (code[n] || '?') + ') is not in your driver list, skipped'); continue; } rows.push({ driver: d.id, lap: Math.round(best[n] * 1000), laps: cnt[n] }); }
+            rows.sort((a, b) => a.lap - b.lap); if (rows.length) { rec.rows = rows; changed = true; say('testing', s.y, label + ': results for', rows.length, 'drivers'); }
+          }
         }
-      }
-      if (!changed) { say('testing', s.y, ': up to date'); continue; }
-      doc.testing.sort((a, b) => String(a.start || '9').localeCompare(String(b.start || '9')));
-      doc.v = (doc.v || 0) + 1; doc.upd = NOW(); await dbPut('s/' + s.y, doc); await logChange(`Sync: ${s.y} pre-season testing from OpenF1`, 's/' + s.y, s.testing || [], doc.testing); Object.assign(s, doc);
+        if (changed) doc.testing.sort((a, b) => String(a.start || '9').localeCompare(String(b.start || '9')));
+        return changed;
+      }, s);
+      if (out && out !== s) Object.assign(s, out); else say('testing', s.y, ': up to date');
     } catch (e) { warnx('testing', s.y, e.message); }
   }
 }

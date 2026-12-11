@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runSync } from './helpers/run.mjs';
+
+test('calendar from Jolpica keeps your edits, updates official times, adds new rounds', () => {
+  const r = runSync('jolpica-calendar', ['--calendar']), cal = r.store['s/2027'].cal, by = n => cal.find(x => x.n === n);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(by(1).name, 'My Custom Name GP');           // your rename survives
+  assert.equal(by(1).laps, 58);                            // so do your laps
+  assert.equal(by(1).sessions.r, '2027-03-07T03:00Z');     // the official time wins
+  assert.equal(by(2).format, 'sprint');                    // sprint weekend detected
+  assert.ok(by(2).sessions.sq && by(2).sessions.sp);
+  assert.ok(by(9));                                        // a round missing from the source is left, not deleted
+  assert.match(r.log, /Cancelled GP.*not in the Jolpica calendar/);
+});
+
+test('an edit made while the sync runs is not lost', () => {
+  const r = runSync('conflict', ['--calendar']), doc = r.store['s/2027'];
+  assert.equal(r.status, 0, r.err);
+  assert.ok(doc.drivers.some(d => d.id === 'admin-added'), 'admin edit survived');
+  assert.ok(doc.cal.some(x => x.n === 2), 'sync change applied on the fresh copy');
+  assert.equal(doc.v, 5);                                  // 3 -> 4 (admin) -> 5 (sync, second attempt)
+  assert.match(r.log, /was changed while the sync ran/);
+});

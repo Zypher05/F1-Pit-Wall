@@ -42,6 +42,14 @@
       id: path.split('/').pop(), path: path,
       get: async function () { var r = await sb.from('docs').select('path,data').eq('path', path).maybeSingle(); if (r.error) throw fail(r.error); return r.data ? snap(r.data) : { id: path.split('/').pop(), exists: false, data: function () { return undefined; } }; },
       set: async function (d) { var r = await sb.from('docs').upsert({ path: path, col: colOf(path), data: d }); if (r.error) throw fail(r.error); },
+      /* Write only if the stored document still has the version we read (expect: its v/upd; null: only if it does not exist yet). Throws code 'conflict' otherwise. */
+      setIf: async function (d, expect, field) {
+        var conflict = function () { var e = new Error('Someone else changed this just now. The page has the latest version again; please repeat your change.'); e.code = 'conflict'; return e; };
+        if (expect === undefined) { var u = await sb.from('docs').upsert({ path: path, col: colOf(path), data: d }); if (u.error) throw fail(u.error); return; }
+        if (expect === null) { var i = await sb.from('docs').insert({ path: path, col: colOf(path), data: d }); if (i.error) { if (i.error.code === '23505') throw conflict(); throw fail(i.error); } return; }
+        var r = await sb.from('docs').update({ data: d }).eq('path', path).filter('data->>' + (field || 'v'), 'eq', String(expect)).select('path');
+        if (r.error) throw fail(r.error); if (!r.data || !r.data.length) throw conflict();
+      },
       delete: async function () { var r = await sb.from('docs').delete().eq('path', path); if (r.error) throw fail(r.error); }
     };
   }
