@@ -8,8 +8,8 @@
 let IO = null, DRY = false, OVERWRITE = false, LOG = [], WRITES = 0;
 const FIRST_EDITABLE = 2027, pad = n => String(n).padStart(2, '0');
 const NOW = () => (IO && IO.now ? IO.now() : Date.now()), sleep = ms => IO.sleep(ms);
-function say(...a) { const l = a.join(' '); LOG.push(l); if (IO.say) IO.say(l); }
-function warnx(...a) { const l = '! ' + a.join(' '); LOG.push(l); if (IO.say) IO.say(l); }
+function say(...a) { const l = a.join(' '); LOG.push(l); if (IO && IO.say) IO.say(l); }
+function warnx(...a) { const l = '! ' + a.join(' '); LOG.push(l); if (IO && IO.say) IO.say(l); }
 const dbGet = col => IO.get(col);
 async function dbPut(path, data) { if (DRY) { say('[dry] write', path); return; } await IO.put(path, data); if (!/^(log\/|w\/_status)/.test(path)) WRITES++; }
 async function logChange(what, path, before, after) {
@@ -27,11 +27,33 @@ async function getJson(url, retry = 1) {
    On a conflict the season is read again and the change is made again on the fresh copy, so an edit made in Admin while a sync runs is never lost.
    mutate(doc) changes the copy and returns true when it changed something. */
 const clone = x => JSON.parse(JSON.stringify(x));
+/* Checks a season document and lists what is wrong with it. A sync never writes a season that has *more* problems than it had before. */
+const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/, HEX = /^#[0-9a-fA-F]{6}$/;
+export function sanity(doc) {
+  const e = [], dup = (arr, f, what) => { const u = new Set(); for (const x of arr || []) { const k = f(x); if (u.has(k)) e.push(`duplicate ${what} ${k}`); u.add(k); } };
+  dup(doc.teams, t => t.id, 'team'); dup(doc.drivers, d => d.id, 'driver'); dup(doc.cal, r => r.n, 'round'); dup(doc.cal, r => r.id, 'race id');
+  for (const t of doc.teams || []) if (t.color && !HEX.test(t.color)) e.push(`team ${t.id}: colour ${t.color}`);
+  const tids = new Set((doc.teams || []).map(t => t.id)), per = {};
+  for (const d of doc.drivers || []) {
+    if (d.team && !tids.has(d.team)) e.push(`driver ${d.id}: unknown team ${d.team}`);
+    if (d.number != null && !Number.isInteger(d.number)) e.push(`driver ${d.id}: number ${d.number}`);
+    if (d.active !== false && d.team) per[d.team] = (per[d.team] || 0) + 1;
+  }
+  for (const [t, n] of Object.entries(per)) if (n > 3) e.push(`team ${t}: ${n} active drivers`);
+  for (const r of doc.cal || []) {
+    let last = -Infinity;
+    for (const k of ['fp1', 'fp2', 'fp3', 'sq', 'sp', 'q', 'r']) { const v = r.sessions && r.sessions[k]; if (!v) continue; if (!STAMP.test(v)) { e.push(`round ${r.n} ${k}: bad time ${v}`); continue; } const t = Date.parse(v); if (t < last) e.push(`round ${r.n}: ${k} is before an earlier session`); last = Math.max(last, t); }
+  }
+  for (const t of doc.testing || []) if (t.start && t.end && String(t.start) >= String(t.end)) e.push(`testing ${t.label}: start is not before end`);
+  return e;
+}
 async function readSeason(y) { return IO.getOne ? IO.getOne('s/' + y) : ((await dbGet('s')).map(d => d.data).find(x => x && x.y === y) || null); }
 async function updateSeason(y, what, mutate, base) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const cur = attempt === 0 && base ? base : await readSeason(y); if (!cur) return null;
     const doc = clone(cur); if (!(await mutate(doc))) return cur;
+    const was = new Set(sanity(cur)), fresh = sanity(doc).filter(m => !was.has(m));
+    if (fresh.length) { warnx(`${y}: not written (${what}): ${fresh.slice(0, 4).join('; ')}`); return cur; }
     doc.v = (cur.v || 0) + 1; doc.upd = NOW();
     if (DRY) { say('[dry] write s/' + y); return doc; }
     if (await IO.putIf('s/' + y, doc, cur.v == null ? undefined : cur.v, 'v')) { WRITES++; await logChange(what, 's/' + y, cur, doc); return doc; }
@@ -192,7 +214,7 @@ function findTeam(teams, name) {
   return teams.find(t => teamKey(t.name) === k) || teams.find(t => { const a = teamKey(t.name); return k.length >= 4 && a.length >= 4 && (a.includes(k) || k.includes(a)); }) || null;
 }
 /* entries: [{first,last,code,number,nat,teamName,teamNat,teamColour}]. strict (testing sessions list reserve drivers too): never add a driver to a full team, never switch anyone off. */
-function applyEntries(doc, entries, strict) {
+export function applyEntries(doc, entries, strict) {
   doc.teams = doc.teams || []; doc.drivers = doc.drivers || []; let changed = false; const present = new Set();
   for (const e of entries) {
     if (!e.last) continue;
@@ -202,16 +224,18 @@ function applyEntries(doc, entries, strict) {
     if (!d) {
       if (strict && team && doc.drivers.filter(x => x.team === team.id && x.active !== false).length >= 2) continue;
       d = { id: slug(e.first + ' ' + e.last), first: e.first, last: e.last, code: (e.code || e.last.slice(0, 3)).toUpperCase(), number: e.number, nat: e.nat || '', team: team ? team.id : '' }; doc.drivers.push(d); changed = true; say(`roster ${doc.y}: new driver ${e.first} ${e.last} (${team ? team.name : 'no team'})`);
+    } else if (d.lock) { // hand-edited driver: the sync leaves it alone, but it counts as present
+      present.add(d.id); continue;
     } else {
       if (team && d.team !== team.id) { say(`roster ${doc.y}: ${d.first} ${d.last} now at ${team.name}`); d.team = team.id; changed = true; }
       if (e.number != null && d.number !== e.number) { d.number = e.number; changed = true; }
-      if (d.active === false) { d.active = true; changed = true; }
+      if (d.active === false && !strict) { d.active = true; changed = true; } // only a real race entry list brings a driver back; the pre-season list never does
     }
     present.add(d.id);
   }
   if (!strict) for (const t of doc.teams) { // a seat taken over: more than two active drivers in one team, the one that is not in the latest entry list goes inactive
     const act = doc.drivers.filter(d => d.team === t.id && d.active !== false);
-    if (act.length > 2) for (const d of act.slice()) if (!present.has(d.id) && act.length > 2) { d.active = false; act.splice(act.indexOf(d), 1); changed = true; say(`roster ${doc.y}: ${d.first} ${d.last} is no longer racing for ${t.name}`); }
+    if (act.length > 2) for (const d of act.slice()) if (!present.has(d.id) && !d.lock && act.length > 2) { d.active = false; act.splice(act.indexOf(d), 1); changed = true; say(`roster ${doc.y}: ${d.first} ${d.last} is no longer racing for ${t.name}`); }
   }
   return changed;
 }
