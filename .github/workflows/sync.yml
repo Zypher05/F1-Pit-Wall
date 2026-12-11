@@ -7,6 +7,9 @@ on:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,3 +18,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      # GitHub switches scheduled workflows off after 60 days without repository activity; this keeps the schedule alive.
+      - run: gh api -X PUT /repos/${{ github.repository }}/actions/workflows/sync.yml/enable || true
+        env:
+          GH_TOKEN: ${{ github.token }}
