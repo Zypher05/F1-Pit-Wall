@@ -1192,7 +1192,7 @@ function renderSeason(v) {
   season.races.forEach(function (r) { var res = r.res.r && r.res.r.length ? r.res.r : null, t = raceStart(r); cal.appendChild(h('button', { class: 'tr', onclick: function () { S.sub = { t: 'race', y: y, n: r.n }; render(); } }, h('span', { class: 'pos', text: String(r.n) }), h('span', { class: 'flag' }, flagEl(r.ctry)), h('span', { class: 'grow' }, h('div', { style: 'font-weight:600', text: r.name }), h('div', { class: 'small muted', text: (t && r.d ? fmtDay(t) : r.d) + ' · ' + r.circuit.name })), res ? h('span', { class: 'small pod' }, res.slice(0, 3).map(function (x, i) { return h('div', null, h('span', { class: 'muted pn', text: String(i + 1) }), h('span', { class: 'bar', style: 'display:inline-block;width:4px;height:12px;margin-right:4px;background:' + tcol(x[2]) }), h('span', { class: 'code', text: driverInfo(x[1]).code })); })) : h('span', { class: 'small muted', text: t && t > NOW() ? 'Upcoming' : (y === newestYear() ? 'Awaiting results' : '') }))); }); v.appendChild(cal);
   var cc = h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:8px' }, h('h2', { class: 'grow', style: 'margin:0', text: 'Points by round' }), h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart of' }, h('button', { 'aria-pressed': S.chart !== 't', onclick: function () { S.chart = 'd'; render(); } }, 'Drivers'), h('button', { 'aria-pressed': S.chart === 't', disabled: !season.hasConstructors, onclick: function () { S.chart = 't'; render(); } }, 'Teams')))); cc.appendChild(pointsChart(season, S.chart === 't' && season.hasConstructors ? 't' : 'd', st)); v.appendChild(cc);
   if (st.done && nextRace(season)) v.appendChild(scenariosCard(season, st, 'drivers'));
-  v.appendChild(formCard(season, st)); v.appendChild(altPointsCard(season)); v.appendChild(accuracyCard(season)); if (season.editable) v.appendChild(penaltyCard(season));
+  v.appendChild(formCard(season, st)); v.appendChild(altPointsCard(season)); v.appendChild(accuracyCard(season));
   var rec = seasonRecords(season, st), rc = h('div', { class: 'card' }, h('h2', { text: y + ' records' })); if (!rec.length) rc.appendChild(h('div', { class: 'muted', text: 'Records appear once a race has a result.' })); rec.forEach(function (x) { rc.appendChild(h('div', { class: 'row', style: 'min-height:36px;border-bottom:1px solid var(--line)' }, h('span', { class: 'grow muted', text: x[0] }), h('b', { text: x[1] }), h('b', { style: 'width:44px;text-align:right', text: String(x[2]) }))); });
   var D = BAKED.dict && BAKED.dict.D, top = function (f) { return Object.keys(D).map(function (k) { return [k, D[k][6][f]]; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 3).map(function (x) { return D[x[0]][2] + ' ' + x[1]; }).join(' · '); };
   if (D) { rc.appendChild(h('div', { class: 'small muted', style: 'margin-top:10px', text: 'All time through ' + BAKED.last + ' — titles: ' + top('t') + ' | wins: ' + top('w') + ' | poles: ' + top('pl') })); } v.appendChild(rc);
@@ -1361,7 +1361,7 @@ function openLive(season, race) {
   draw();
 }
 
-/* ===== Insights (1.2): title scenarios, forecast accuracy, freshness, form, teammate head-to-head, movers, lap chart, tyres, calendar export, penalties, other points systems ===== */
+/* ===== Insights (1.2): title scenarios, forecast accuracy, freshness, form, teammate head-to-head, movers, lap chart, tyres, calendar export, other points systems ===== */
 
 /* ----- 1. title scenarios: exact margins for the next round, plus readable position examples ----- */
 function weekendMax(season, r, kind) { var R = season.rules; if (kind === 'teams') return (R.race[0] || 0) + (R.race[1] || 0) + (R.flPoint ? 1 : 0) + (r.fmt === 'sprint' ? (R.sprint[0] || 0) + (R.sprint[1] || 0) : 0); return maxRacePoints(season, r); }
@@ -1614,37 +1614,6 @@ function calendarButtons(season) {
   return row;
 }
 
-/* ----- 10. penalty points and power-unit use (entered by the admin; no public feed exists) ----- */
-var PU_DEFAULT = { ICE: 4, 'MGU-K': 4, ES: 3, CE: 3, EX: 4 };
-function allPenalties() { var out = []; Object.keys(DB.seasons || {}).forEach(function (y) { (DB.seasons[y].penalties || []).forEach(function (p) { out.push(p); }); }); return out; }
-function penaltyCard(season) {
-  var c = h('div', { class: 'card' }, h('h2', { text: 'Penalty points and power units' })), now = NOW(), yr = 365 * 864e5;
-  var act = {}; allPenalties().forEach(function (p) { var t = isoMs(p.date); if (t != null && now - t < yr && now >= t) { var e = act[p.driver] || (act[p.driver] = { pts: 0, list: [] }); e.pts += +p.pts || 0; e.list.push(p); } });
-  var ids = Object.keys(act).filter(function (k) { return act[k].pts > 0; }).sort(function (a, b) { return act[b].pts - act[a].pts; });
-  if (!ids.length) c.appendChild(h('div', { class: 'muted small', text: 'No active super licence penalty points entered.' }));
-  else { var t = h('div', { class: 'tbl' }); ids.forEach(function (id) { var e = act[id], next = e.list.map(function (p) { return isoMs(p.date) + yr; }).sort(function (a, b) { return a - b; })[0], col = e.pts >= 10 ? 'var(--bad)' : e.pts >= 8 ? 'var(--warn)' : 'var(--text)'; t.appendChild(h('div', { class: 'tr' }, teamBar((computeStandings(season).byD[id] || {}).team || ''), h('span', { class: 'code', style: 'width:44px', text: driverInfo(id).code }), h('span', { class: 'grow', style: 'display:flex;gap:2px' }, Array.from({ length: 12 }, function (_, i) { return h('i', { style: 'flex:1;height:8px;border-radius:2px;background:' + (i < e.pts ? col : 'var(--panel2)') }); })), h('b', { style: 'width:44px;text-align:right;color:' + col, text: e.pts + '/12' }), h('span', { class: 'small muted', style: 'width:110px;text-align:right', text: next ? '−' + e.list.filter(function (p) { return isoMs(p.date) + yr === next; }).reduce(function (a, p) { return a + (+p.pts || 0); }, 0) + ' on ' + fmtDT(next, { day: 'numeric', month: 'short', year: 'numeric' }) : '' }))); }); c.appendChild(t); c.appendChild(h('div', { class: 'small muted', style: 'margin-top:6px', text: '12 points within 12 months means a one-race ban. Points expire 12 months after the incident.' })); }
-  var doc = season.doc || {}, lim = Object.assign({}, PU_DEFAULT, doc.puLimits || {}), used = doc.pu || [];
-  if (used.length) { var cnt = {}; used.forEach(function (u) { var e = cnt[u.driver] || (cnt[u.driver] = {}); e[u.comp] = (e[u.comp] || 0) + 1; }); var comps = Object.keys(lim), t2 = h('div', { class: 'tbl', style: 'margin-top:12px' }); t2.appendChild(h('div', { class: 'tr small muted' }, h('span', { style: 'width:44px' }), comps.map(function (k) { return h('span', { style: 'flex:1;text-align:center', text: k + ' (' + lim[k] + ')' }); })));
-    Object.keys(cnt).sort(function (a, b) { return lastName(a).localeCompare(lastName(b)); }).forEach(function (id) { t2.appendChild(h('div', { class: 'tr' }, h('span', { class: 'code', style: 'width:44px', text: driverInfo(id).code }), comps.map(function (k) { var n = cnt[id][k] || 0; return h('b', { style: 'flex:1;text-align:center;color:' + (n > lim[k] ? 'var(--bad)' : n === lim[k] ? 'var(--warn)' : 'var(--text)'), text: n ? String(n) : '·' }); }))); }); c.appendChild(t2); c.appendChild(h('div', { class: 'small muted', style: 'margin-top:6px', text: 'Elements used this season against the allowance (in brackets, set in Admin). Red = over the limit, which means a grid penalty for each extra element.' })); }
-  else c.appendChild(h('div', { class: 'small muted', style: 'margin-top:8px', text: 'Power-unit use appears here once it is entered in Admin.' }));
-  return c;
-}
-function penaltyAdmin(y, doc) {
-  var wrap = h('div'), roster = (doc.drivers || []).filter(function (d) { return d.active !== false; });
-  function dsel() { var s = h('select'); roster.forEach(function (d) { s.appendChild(h('option', { value: d.id }, (d.code || d.id).toUpperCase() + ' ' + (d.last || ''))); }); return s; }
-  wrap.appendChild(h('div', { class: 'small muted', style: 'margin-bottom:8px', text: 'No public data feed has these, so they are entered by hand from the FIA stewards’ decisions. Points count for 12 months from the incident date, across seasons.' }));
-  (doc.penalties || []).forEach(function (p, i) { wrap.appendChild(h('div', { class: 'row small', style: 'min-height:36px;border-bottom:1px solid var(--line)' }, h('b', { style: 'width:44px', text: driverInfo(p.driver).code }), h('span', { style: 'width:40px', text: '+' + p.pts }), h('span', { class: 'grow muted', text: p.date + (p.note ? ' · ' + p.note : '') }), h('button', { class: 'btn sm ghost', onclick: function () { guard(saveSeason(y, function (dc) { dc.penalties.splice(i, 1); }, 'Remove penalty points')); } }, 'Remove'))); });
-  var d1 = dsel(), pts = h('input', { type: 'number', min: '1', max: '12', value: '1', style: 'width:70px' }), dt = h('input', { type: 'date', value: new Date(NOW()).toISOString().slice(0, 10) }), note = h('input', { placeholder: 'Race and reason' });
-  wrap.appendChild(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px;margin-top:8px' }, d1, pts, dt, note, h('button', { class: 'btn pri sm', onclick: function () { if (!d1.value || !(+pts.value > 0) || !dt.value) { toast('Pick a driver, points and a date.'); return; } guard(saveSeason(y, function (dc) { (dc.penalties = dc.penalties || []).push({ driver: d1.value, pts: +pts.value, date: dt.value, note: note.value.trim() }); }, 'Add penalty points')); } }, 'Add points')));
-  wrap.appendChild(h('h2', { class: 'muted small', style: 'margin-top:16px', text: 'POWER-UNIT ELEMENTS' }));
-  var lim = Object.assign({}, PU_DEFAULT, doc.puLimits || {}), limIn = h('input', { value: Object.keys(lim).map(function (k) { return k + '=' + lim[k]; }).join(', ') });
-  wrap.appendChild(fld('Allowance per driver (check the FIA technical regulations for ' + y + ')', limIn)); wrap.appendChild(h('button', { class: 'btn sm', onclick: function () { var o = {}; limIn.value.split(',').forEach(function (s) { var m = s.split('='); if (m.length === 2 && m[0].trim() && !isNaN(+m[1])) o[m[0].trim()] = +m[1]; }); if (!Object.keys(o).length) { toast('Use the form ICE=4, ES=3'); return; } guard(saveSeason(y, function (dc) { dc.puLimits = o; }, 'Edit power-unit allowance')); } }, 'Save allowance'));
-  (doc.pu || []).slice().reverse().slice(0, 30).forEach(function (u) { var i = (doc.pu || []).indexOf(u); wrap.appendChild(h('div', { class: 'row small', style: 'min-height:34px;border-bottom:1px solid var(--line)' }, h('b', { style: 'width:44px', text: driverInfo(u.driver).code }), h('span', { style: 'width:60px', text: u.comp }), h('span', { class: 'grow muted', text: 'Round ' + u.race }), h('button', { class: 'btn sm ghost', onclick: function () { guard(saveSeason(y, function (dc) { dc.pu.splice(i, 1); }, 'Remove power-unit element')); } }, 'Remove'))); });
-  var d2 = dsel(), comp = h('select'); Object.keys(lim).forEach(function (k) { comp.appendChild(h('option', { value: k }, k)); }); var rd = h('select'); (doc.cal || []).forEach(function (r) { rd.appendChild(h('option', { value: r.n }, r.n + ' ' + r.name)); });
-  wrap.appendChild(h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px;margin-top:8px' }, d2, comp, rd, h('button', { class: 'btn pri sm', onclick: function () { if (!d2.value) return; guard(saveSeason(y, function (dc) { (dc.pu = dc.pu || []).push({ driver: d2.value, comp: comp.value, race: +rd.value }); }, 'Add power-unit element')); } }, 'Add new element')));
-  return wrap;
-}
-
 /* ----- 11. the season under other points systems ----- */
 var ALT_SYS = [
   { k: 'now', t: 'As scored' },
@@ -1757,7 +1726,6 @@ function renderAdminPanel(v) {
   v.appendChild(acc('Results', true, resultsAdmin(y, doc)));
   v.appendChild(acc('Scoring rules', false, rulesAdmin(y, doc)));
   v.appendChild(acc('Pre-season testing', false, testAdmin(y, doc), String((doc.testing || []).length)));
-  v.appendChild(acc('Penalty points and power units', false, penaltyAdmin(y, doc), String((doc.penalties || []).length + (doc.pu || []).length)));
   v.appendChild(acc('Weather snapshot', false, weatherAdmin(y, doc)));
   v.appendChild(acc('Change log', false, logAdmin(), String(DB.logs.length)));
   v.appendChild(acc('Backup', false, backupAdmin()));
