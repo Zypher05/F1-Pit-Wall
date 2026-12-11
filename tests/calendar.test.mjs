@@ -22,3 +22,10 @@ test('an edit made while the sync runs is not lost', () => {
   assert.equal(doc.v, 5);                                  // 3 -> 4 (admin) -> 5 (sync, second attempt)
   assert.match(r.log, /was changed while the sync ran/);
 });
+
+test('a sync logs only the parts it changed', () => {
+  const r = runSync('jolpica-calendar', ['--calendar']), logs = Object.entries(r.store).filter(([k]) => k.startsWith('log/')).map(([, v]) => v), e = logs.find(x => x.path === 's/2027');
+  assert.ok(e && e.part === 1, 'partial entry');
+  assert.deepEqual(e.keys, ['cal']);
+  assert.ok(!('drivers' in JSON.parse(e.after)));
+});

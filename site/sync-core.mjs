@@ -12,7 +12,17 @@ function say(...a) { const l = a.join(' '); LOG.push(l); if (IO && IO.say) IO.sa
 function warnx(...a) { const l = '! ' + a.join(' '); LOG.push(l); if (IO && IO.say) IO.say(l); }
 const dbGet = col => IO.get(col);
 async function dbPut(path, data) { if (DRY) { say('[dry] write', path); return; } await IO.put(path, data); if (!/^(log\/|w\/_status)/.test(path)) WRITES++; }
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 async function logChange(what, path, before, after) {
+  // A season or result that changed only in a few top-level parts is logged as just those parts (`keys`), which keeps the log small; undo puts those parts back.
+  if (before && after && typeof before === 'object' && typeof after === 'object' && /^[sr]\//.test(path)) {
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(k => k !== 'v' && k !== 'upd' && !same(before[k], after[k]));
+    if (keys.length && keys.length < Object.keys(after).length - 1) {
+      const pick = o => { const r = {}; for (const k of keys) if (k in o) r[k] = o[k]; return JSON.stringify(r); };
+      const id = NOW().toString(36) + Math.random().toString(36).slice(2, 6);
+      await dbPut('log/' + id, { t: NOW(), by: IO.by || 'sync', what, path, before: pick(before), after: pick(after), keys, part: 1 }); return;
+    }
+  }
   const id = NOW().toString(36) + Math.random().toString(36).slice(2, 6), B = before == null ? null : JSON.stringify(before), A = after == null ? null : JSON.stringify(after);
   await dbPut('log/' + id, { t: NOW(), by: IO.by || 'sync', what, path, before: B && B.length > 120000 ? null : B, after: A && A.length > 120000 ? null : A, big: B && B.length > 120000 ? 1 : undefined });
 }
@@ -301,6 +311,13 @@ async function syncTesting(seasons) {
 }
 
 export const STEPS = ['calendar', 'roster', 'testing', 'results', 'weather'];
+/* The change log keeps the newest 300 entries, and anything younger than 90 days. */
+async function pruneLog() {
+  const all = (await dbGet('log')).map(d => ({ path: d.path, t: (d.data && d.data.t) || 0 })).sort((a, b) => b.t - a.t), cutoff = NOW() - 90 * 864e5;
+  const old = all.slice(300).filter(x => x.t < cutoff);
+  for (const x of old) await IO.del(x.path);
+  if (old.length) say('log: removed', old.length, 'old entries');
+}
 export async function runSync(io, opts = {}) {
   IO = io; DRY = !!opts.dry; OVERWRITE = !!opts.overwrite; LOG = []; WRITES = 0;
   const steps = (opts.steps && opts.steps.length ? opts.steps : STEPS).filter(x => STEPS.includes(x)), errors = [];
@@ -312,6 +329,7 @@ export async function runSync(io, opts = {}) {
   await run('testing', () => syncTesting(seasons));
   await run('results', async () => syncResults(seasons, await dbGet('r')));
   await run('weather', () => syncWeather(seasons));
+  if (!DRY && IO.del) try { await pruneLog(); } catch (e) { warnx('log cleanup failed:', e.message); }
   const status = { at: NOW(), by: IO.by || 'sync', steps, changes: WRITES, errors, notes: LOG.filter(l => l[0] === '!').slice(0, 12) };
   if (!DRY) await dbPut('w/_status', status);
   return { log: LOG, errors, changes: WRITES, status };

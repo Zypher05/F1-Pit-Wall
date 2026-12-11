@@ -22,6 +22,7 @@ const io = {
     const r = await fetch(`${URL_}/rest/v1/docs?path=eq.${encodeURIComponent(path)}&data->>${field}=eq.${encodeURIComponent(expect)}`, { method: 'PATCH', headers: { ...H, Prefer: 'return=representation' }, body: JSON.stringify({ data }) });
     if (!r.ok) throw new Error('write ' + path + ': ' + r.status + ' ' + await r.text()); return (await r.json()).length > 0;
   },
+  async del(path) { const r = await fetch(`${URL_}/rest/v1/docs?path=eq.${encodeURIComponent(path)}`, { method: 'DELETE', headers: H }); if (!r.ok) throw new Error('delete ' + path + ': ' + r.status); },
   async put(path, data) { const r = await fetch(`${URL_}/rest/v1/docs?on_conflict=path`, { method: 'POST', headers: { ...H, Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ path, col: path.split('/')[0], data }) }); if (!r.ok) throw new Error('write ' + path + ': ' + r.status + ' ' + await r.text()); }
 };
 const steps = STEPS.filter(s => args.has('--' + s));
