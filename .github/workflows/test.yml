@@ -1,0 +1,20 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Syntax
+        run: |
+          node --check site/sync-core.mjs
+          node --check sync/sync.mjs
+          node --check site/supabase-shim.js
+          node -e "const h=require('fs').readFileSync('site/index.html','utf8');new Function(h.match(/<script>([\s\S]*?)<\/script>/g).map(x=>x.replace(/<\/?script>/g,'')).join('\n'))"
+      - name: Tests
+        run: node --test tests/*.test.mjs

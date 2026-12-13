@@ -598,7 +598,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api; else 
 <script>var FITTED_PARAMS={"sigR":0.5,"sigQ":0.6,"sigTR":0.1,"aD":1.5,"carry":0.5,"wTrack":0,"kTeam":1,"muTeam":-0.4,"pSC":0.2,"scMult":1.2,"kRelD":5,"wGrid":0.6,"relMix":0.8,"kRelT":10,"wFpQ":0.7,"wSqQ":0.4,"wSpQ":0.2,"wFpR":0.3,"wSqR":0,"wSpR":0.35};
 'use strict';
 /* ===== Pit Wall core: helpers, data layers, standings engine ===== */
-var BUILD = 6; // bump with every release; the label shows the season F1 is in, e.g. 2027.1
+var BUILD = 7; // bump with every release; the label shows the season F1 is in, e.g. 2027.1
 function versionLabel() { var y; try { y = activeYear(); } catch (e) { } return (y || new Date().getFullYear()) + '.' + BUILD; }
 var NOW = function () { return window.__NOW ? window.__NOW() : Date.now(); };
 var $ = function (s, r) { return (r || document).querySelector(s); };
@@ -809,7 +809,6 @@ function selfCheck(season) { // independent re-sum of every points row; compare 
 function raceStart(race) { return isoMs(race.s.r); }
 function sessionList(race) { var order = race.fmt === 'sprint' ? ['fp1', 'sq', 'sp', 'q', 'r'] : ['fp1', 'fp2', 'fp3', 'q', 'r'], out = []; order.forEach(function (k) { if (race.s[k] && race.s[k].length > 10) out.push({ k: k, t: isoMs(race.s[k]) }); }); out.sort(function (a, b) { return a.t - b.t; }); return out; }
 function sessStatus(race, s, now) { var has = race.res[s.k] && race.res[s.k].length; if (has) return 'done'; if (now < s.t) return 'upcoming'; if (now < s.t + SESS_DUR[s.k] * 60000) return 'live'; return s.k === 'r' ? 'awaiting' : 'done'; }
-function activeSeasonYear() { return newestYear(); }
 function nextRace(season) { for (var i = 0; i < season.races.length; i++) { var r = season.races[i]; if (!(r.res.r && r.res.r.length)) return r; } return null; }
 function lastRace(season) { var l = null; season.races.forEach(function (r) { if (r.res.r && r.res.r.length) l = r; }); return l; }
 function weekStart(race) { var t = raceStart(race); if (t == null) return null; var d = new Date(t); d.setHours(0, 0, 0, 0); var dow = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dow); return d.getTime(); }
@@ -893,18 +892,6 @@ async function ensureForecast(season, race) {
 }
 /* championship: clinch sentence */
 function maxRacePoints(season, r) { var R = season.rules; return (R.race[0] || 25) + (R.flPoint ? 1 : 0) + (r.fmt === 'sprint' ? (R.sprint[0] || 8) : 0); }
-function clinchSentence(season, st, kind) {
-  var list = kind === 'teams' ? st.teams : st.drivers; if (list.length < 2) return '';
-  var name = function (e) { return kind === 'teams' ? teamInfo(e.id).name : driverInfo(e.id).last; };
-  var rem = season.races.filter(function (r) { return !(r.res.r && r.res.r.length); }); var L = list[0], S2 = list[1], d = L.pts - S2.pts;
-  var M = 0; rem.forEach(function (r) { M += maxRacePoints(season, r) * (kind === 'teams' ? 2 : 1) - (kind === 'teams' ? (season.rules.race[1] || 18) - (season.rules.race[1] || 18) : 0); });
-  if (kind === 'teams') { M = 0; rem.forEach(function (r) { M += (season.rules.race[0] + season.rules.race[1]) + (r.fmt === 'sprint' ? season.rules.sprint[0] + season.rules.sprint[1] : 0); }); }
-  if (!rem.length) return name(L) + ' won the ' + (kind === 'teams' ? "constructors'" : 'drivers') + ' title by ' + d + ' points.';
-  if (d > M) return name(L) + ' has clinched the ' + (kind === 'teams' ? "constructors'" : 'drivers') + ' title.';
-  var r1 = rem[0], M1 = kind === 'teams' ? (season.rules.race[0] + season.rules.race[1]) + (r1.fmt === 'sprint' ? season.rules.sprint[0] + season.rules.sprint[1] : 0) : maxRacePoints(season, r1), M2 = M - M1;
-  if (d + M1 > M2) { var need = M2 - d + 1; return name(L) + ' leads ' + name(S2) + ' by ' + d + ' points and can clinch at ' + r1.short + ' by outscoring them by ' + Math.max(1, need) + '+.'; }
-  return name(L) + ' leads ' + name(S2) + ' by ' + d + ' points; ' + M + ' are still available, so the title cannot be settled at ' + r1.short + '.';
-}
 /* notable battles: score = closeness^1.5 x (0.5 + stakes); the components are kept for the dev panel */
 function battles(res, season, race, fav, count) {
   if (!res) return []; var st = computeStandings(season), n = res.ids.length, idx = {}, out = [], i, j; res.ids.forEach(function (id, k) { idx[id] = k; });
@@ -1369,6 +1356,7 @@ function openSettings() {
     body.appendChild(h('h2', { class: 'muted small', style: 'margin-top:16px', text: 'DATA' })); var seasons = Object.keys(BAKED.seasons).length;
     body.appendChild(h('div', { class: 'small muted', text: 'Seasons up to ' + BAKED.last + ' are built in (F1DB, CC BY 4.0, read-only). ' + (isEditable(newestYear()) ? 'Later seasons come from the page database.' : 'No later season has been set up.') + ' Font: Titillium Web. Team colours are the F1 broadcast palette, not verified against an official page.' }));
     var out = h('div', { class: 'small', style: 'margin-top:8px' }); body.appendChild(h('button', { class: 'btn sm', style: 'margin-top:8px', onclick: async function () { out.textContent = 'Loading all seasons…'; try { for (var d = 1950; d <= 2020; d += 10) await ensureYear(d); var ok = 0, dag = 0, bad = []; for (var y = 1950; y <= BAKED.last; y++) { var s = getSeason(y); if (!s) continue; var c = selfCheck(s); if (c.ok) ok++; if (c.dagger) dag++; if (!c.ok) bad.push(y); } out.textContent = 'Self-check: ' + ok + ' seasons reconcile exactly with their results (' + dag + ' use official best-results totals, marked †).' + (bad.length ? ' Not reconciled: ' + bad.join(', ') : ''); } catch (e) { out.textContent = 'Could not load every season: ' + e.message; } } }, 'Run self-check on all seasons')); body.appendChild(out);
+    body.appendChild(h('div', { class: 'small muted', style: 'margin-top:16px;line-height:1.5', text: 'Unofficial fan project, not affiliated with Formula 1, the FIA or any team. Data: F1DB (history, CC BY 4.0), Jolpica (schedule, entries, results), OpenF1 (testing, lap data, provisional schedule), Open-Meteo (weather and places).' }));
     body.appendChild(h('button', { class: 'btn ghost sm', style: 'margin-top:16px', onclick: function () { devTaps++; if (devTaps >= 5) { devTaps = 0; bg._close(); openDev(); } }, text: 'Version ' + versionLabel() }));
   } draw(); var bg = sheet('Settings', body);
 }
