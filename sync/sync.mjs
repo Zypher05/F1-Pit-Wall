@@ -10,6 +10,7 @@ const H = { apikey: KEY, Authorization: 'Bearer ' + KEY, 'Content-Type': 'applic
 const io = {
   by: 'sync',
   say: l => console.log(l),
+  loadJson: async name => JSON.parse((await import('node:fs')).readFileSync(new URL('../site/' + name, import.meta.url), 'utf8')),
   sleep: ms => new Promise(r => setTimeout(r, ms)),
   fetch: url => fetch(url, { headers: { 'User-Agent': 'pitwall-sync' } }),
   async get(col) { const r = await fetch(`${URL_}/rest/v1/docs?col=eq.${col}&select=path,data`, { headers: H }); if (!r.ok) throw new Error('read ' + col + ': ' + r.status + ' ' + await r.text()); return r.json(); },

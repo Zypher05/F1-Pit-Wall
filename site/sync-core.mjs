@@ -98,6 +98,13 @@ async function calendarOpenF1(y) {
   return races.map((m, i) => { const sessions = {}; ses.filter(x => x.meeting_key === m.meeting_key && !x.is_cancelled).forEach(x => { const k = OF1_SESSION[x.session_name]; if (k) sessions[k] = iso16(x.date_start); });
     return { n: i + 1, name: m.meeting_name, circuitName: m.circuit_short_name || m.meeting_name, place: m.location || '', ctry: COUNTRY[m.country_name] || IOC[m.country_code] || '', countryName: m.country_name, lat: null, lon: null, sessions, format: sessions.sp ? 'sprint' : 'normal', query: [m.location, m.circuit_short_name, m.country_name] }; });
 }
+/* Known circuits (site/circuits.json, taken from the built-in history): exact coordinates and time zone, so the geocoder is only a fallback for a circuit that is really new. */
+let CIRCUITS = null;
+async function knownCircuit(r) {
+  if (CIRCUITS === null) { try { CIRCUITS = IO.loadJson ? await IO.loadJson('circuits.json') : []; } catch (e) { CIRCUITS = []; warnx('circuits.json not loaded:', e.message); } }
+  const names = [r.circuitName, r.place].filter(Boolean).map(norm), ids = [r.circuitName, r.place].filter(Boolean).map(slug);
+  return (CIRCUITS || []).find(c => ids.includes(c.id) || names.includes(norm(c.name)) || names.includes(norm(c.place)) || names.some(n => n.length > 5 && (norm(c.name).includes(n) || n.includes(norm(c.name))))) || null;
+}
 async function geocode(r) {
   for (const q of (r.query || [r.place, r.circuitName]).filter(Boolean)) { try { await sleep(300); const j = await getJson(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=5&language=en&format=json`), hits = j && j.results || []; const hit = hits.find(x => r.ctry && (x.country_code || '').toLowerCase() === r.ctry) || (r.ctry ? null : hits[0]); if (hit) return { lat: hit.latitude, lon: hit.longitude, tz: hit.timezone || 'UTC' }; } catch (e) { /* try the next name */ } }
   return null;
@@ -122,7 +129,8 @@ async function syncCalendar(seasons) {
           else { warnx(`calendar ${s.y} round ${r.n}: the source says ${r.name} but ${rec.name} has already been raced. Left as is.`); continue; }
         }
         if (!rec) {
-          let g = r.lat != null && r.lon != null ? { lat: r.lat, lon: r.lon, tz: await zoneOf(r.lat, r.lon) } : await geocode(r);
+          const kc = await knownCircuit(r);
+          let g = kc ? { lat: kc.lat, lon: kc.lon, tz: kc.tz } : r.lat != null && r.lon != null ? { lat: r.lat, lon: r.lon, tz: await zoneOf(r.lat, r.lon) } : await geocode(r);
           if (!g) warnx(`calendar ${s.y} round ${r.n} (${r.name}): no coordinates found, so no weather. Set them under Admin > Calendar.`);
           if (!r.ctry) warnx(`calendar ${s.y} round ${r.n} (${r.name}): unknown country "${r.countryName}", set it under Admin > Calendar.`);
           rec = { n: r.n, id: slug(r.name), name: r.name, circuitId: slug(r.circuitName), circuit: { name: r.circuitName, place: r.place, lat: g ? g.lat : null, lon: g ? g.lon : null, tz: g ? g.tz : 'UTC' }, ctry: r.ctry, tz: g ? g.tz : 'UTC', format: r.format, sessions: {}, laps: null }; cal.push(rec);
@@ -131,7 +139,9 @@ async function syncCalendar(seasons) {
         for (const k of ['fp1', 'fp2', 'fp3', 'sq', 'sp']) if (!r.sessions[k]) delete rec.sessions[k]; // a session that no longer exists on this weekend format
         Object.assign(rec.sessions, r.sessions); // official times win; everything else (names, laps, circuit details you edited) stays as it is
         if (c.src === 'OpenF1') rec.prov = true; else delete rec.prov; // OpenF1's schedule is provisional until Jolpica lists the season
-        rec.circuit = rec.circuit || {}; if (rec.circuit.lat == null && r.lat != null) { rec.circuit.lat = r.lat; rec.circuit.lon = r.lon; }
+        rec.circuit = rec.circuit || {}; const kc2 = await knownCircuit(r); // a round made earlier from the geocoder gets the exact coordinates once
+        if (kc2 && (rec.circuit.lat == null || Math.abs(rec.circuit.lat - kc2.lat) > 0.02 || Math.abs(rec.circuit.lon - kc2.lon) > 0.02)) { rec.circuit.lat = kc2.lat; rec.circuit.lon = kc2.lon; if (!rec.circuit.tz || rec.circuit.tz === 'UTC') rec.circuit.tz = kc2.tz; if (!rec.tz || rec.tz === 'UTC') rec.tz = kc2.tz; }
+        if (rec.circuit.lat == null && r.lat != null) { rec.circuit.lat = r.lat; rec.circuit.lon = r.lon; }
         if (!rec.ctry && r.ctry) rec.ctry = r.ctry;
         if (!rec.circuit.tz && !rec.tz && rec.circuit.lat != null) { rec.tz = rec.circuit.tz = await zoneOf(rec.circuit.lat, rec.circuit.lon); }
       }

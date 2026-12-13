@@ -29,3 +29,10 @@ test('a sync logs only the parts it changed', () => {
   assert.deepEqual(e.keys, ['cal']);
   assert.ok(!('drivers' in JSON.parse(e.after)));
 });
+
+test('the circuits table corrects old coordinates and supplies exact ones for new rounds', () => {
+  const r = runSync('circuit-fix', ['--calendar']), cal = r.store['s/2027'].cal, by = n => cal.find(x => x.n === n);
+  assert.equal(r.status, 0, r.err);
+  assert.ok(Math.abs(by(1).circuit.lat - 47.2197) < 0.01, 'Spielberg fixed: ' + by(1).circuit.lat);
+  assert.ok(Math.abs(by(2).circuit.lat - 50.4372) < 0.01, 'Spa from the table, not the geocoder: ' + by(2).circuit.lat);
+});
