@@ -1,0 +1,1 @@
+var FITTED_PARAMS={"sigR":0.5,"sigQ":0.6,"sigTR":0.1,"aD":1.5,"carry":0.5,"wTrack":0,"kTeam":1,"muTeam":-0.4,"pSC":0.2,"scMult":1.2,"kRelD":5,"wGrid":0.6,"relMix":0.8,"kRelT":10,"wFpQ":0.7,"wSqQ":0.4,"wSpQ":0.2,"wFpR":0.3,"wSqR":0,"wSpR":0.35};
