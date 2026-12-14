@@ -171,6 +171,7 @@ var DEFAULTS = {
   wq: 0.5,                 // qualifying vs race pace blend in the base rating
   kTrack: 2, wTrack: 0.3, trackDecay: 0.8,
   pDnf0: 0.1, kRelD: 12, kRelT: 25, relMix: 0.5,
+  relSplit: 1, pMech0: 0.09, pInc0: 0.07, kMechT: 15, kIncD: 60, // relSplit 1: retirements split into mechanical (team) and incident (driver) causes
   sigQ: 0.8, sigR: 1.0, sigTQ: 0.3, sigTR: 0.4,
   wFpQ: 0.35, wSqQ: 0.5, wSpQ: 0.4,  // weekend signal -> qualifying
   wFpR: 0.15, wSqR: 0.2, wSpR: 0.3,  // weekend signal -> race
@@ -178,6 +179,7 @@ var DEFAULTS = {
   pSC: 0.4, scMult: 1.3, wetMult: 1.5, pSCwet: 0.7,
   testW: 0.2,              // pre-season testing weight (round 1 only, admin adjustable, no history to fit)
   sigS: 1.0, wGridS: 0.3,  // sprint
+  wLapQ: 0, wLapR: 0, kLap: 3, lapScale: 0.5, // lap-time pace: how much the real size of past qualifying gaps (not just the order) counts for qualifying and race
   kCirc: 4, circDecay: 0.85, // circuit character: how strongly a circuit's history is trusted, and how fast old races fade
   wCircSC: 1, wCircDnf: 0, wCircGrid: 1 // how much of the circuit's incident rate / grid stickiness is used (0 = ignore)
 };
@@ -199,7 +201,7 @@ function invPhi(p) { // Acklam
 }
 
 // ---- rating state ----
-function newState(over) { return { P: params(over), A: {}, track: {}, circ: {}, glob: { inc: 0, stick: 0, w: 0 }, y: null, n: 0 }; }
+function newState(over) { return { P: params(over), A: {}, lap: {}, track: {}, circ: {}, glob: { inc: 0, stick: 0, w: 0 }, y: null, n: 0 }; }
 // Circuit character from past races: incident rate (retirements from collisions, accidents, spins, damage: a stand-in for safety cars, since the history has no safety-car records) and grid stickiness (how closely the finish follows the grid).
 var INCIDENT = /accident|collision|spun|crash|damage|debris|puncture/i;
 function raceCharacter(rows) {
@@ -208,6 +210,18 @@ function raceCharacter(rows) {
   var den = Math.sqrt((n * sxx - sx * sx) * (n * syy - sy * sy));
   return { inc: inc, stick: n > 5 && den > 0 ? (n * sxy - sx * sy) / den : null };
 }
+// Lap-time pace: how far each team's cars were from the fastest in the first qualifying session, in percent. Unlike a finishing order this keeps the size of the gaps (0.1% or 1.5%).
+function ingestLaps(S, rc) {
+  var P = S.P, lam = Math.pow(0.5, 1 / HALF), k, a, rows = rc.res && rc.res.q; 
+  for (k in S.lap) { a = S.lap[k]; if (S.y != null && rc.y !== S.y) { a.w *= P.carry; a.x *= P.carry; } a.w *= lam; a.x *= lam; }
+  if (!rows || rows.length < 10) return;
+  var best = Infinity, i, r; for (i = 0; i < rows.length; i++) { r = rows[i]; if (r[3] > 0 && r[3] < best) best = r[3]; }
+  if (!isFinite(best)) return;
+  var byT = {}, all = []; for (i = 0; i < rows.length; i++) { r = rows[i]; if (!(r[3] > 0)) continue; var g = (r[3] / best - 1) * 100; if (g > 8) continue; (byT[r[2]] = byT[r[2]] || []).push(g); all.push(g); }
+  if (all.length < 8) return; all.sort(function (x, y) { return x - y; }); var med = all[all.length >> 1], t;
+  for (t in byT) { var m = byT[t].reduce(function (x, y) { return x + y; }, 0) / byT[t].length; a = S.lap['t:' + t] || (S.lap['t:' + t] = { w: 0, x: 0 }); a.w += 1; a.x += (med - m) / P.lapScale; }
+}
+function lapRating(S, tkey) { var a = S.lap[tkey]; return a ? a.x / (a.w + S.P.kLap) : 0; }
 function ingestCircuit(S, rc) {
   var rows = rc.res && rc.res.r; if (!rc.c || !rows || rows.length < 10) return;
   var ch = raceCharacter(rows), c = S.circ[rc.c] || (S.circ[rc.c] = { inc: 0, stick: 0, wi: 0, ws: 0 }), g = S.glob, d = S.P.circDecay;
@@ -222,7 +236,7 @@ function circuitFactors(S, circ) { // multipliers around 1: incident rate and gr
   if (c.ws > 0 && gs > 0) out.grid = Math.pow(((c.stick + P.kCirc * gs) / (c.ws + P.kCirc)) / gs, P.wCircGrid);
   return out;
 }
-function acc(S, k) { return S.A[k] || (S.A[k] = { wq: 0, xq: 0, wr: 0, xr: 0, rn: 0, rd: 0 }); }
+function acc(S, k) { return S.A[k] || (S.A[k] = { wq: 0, xq: 0, wr: 0, xr: 0, rn: 0, rd: 0, rm: 0, ri: 0 }); }
 var ZCACHE = {};
 function rankScore(pos, n) { if (n < 2) return 0; var t = ZCACHE[n] || (ZCACHE[n] = []); if (t[pos] === undefined) t[pos] = invPhi((n - pos + 0.5) / n); return t[pos]; }
 function isInt(x) { return typeof x === 'number'; }
@@ -233,7 +247,7 @@ function scoresFromRows(rows, kind) {
   for (i = 0; i < rows.length; i++) {
     r = rows[i];
     if (isInt(r[0])) out[r[1]] = { u: rankScore(r[0], n), team: r[2], dnf: 0, pos: r[0] };
-    else if (kind === 'r' && (r[0] === 'DNF' || r[0] === 'NC')) out[r[1]] = { u: null, team: r[2], dnf: 1, pos: null };
+    else if (kind === 'r' && (r[0] === 'DNF' || r[0] === 'NC')) out[r[1]] = { u: null, team: r[2], dnf: 1, inc: INCIDENT.test(String(r[7] || '')) ? 1 : 0, pos: null };
   }
   return out;
 }
@@ -250,10 +264,11 @@ function affinity(S, circ, key, isTeam) {
   return sx / (sw + P.kTrack);
 }
 function ingest(S, rc) {
+  ingestLaps(S, rc);
   ingestCircuit(S, rc);
   var P = S.P, lam = Math.pow(0.5, 1 / HALF), k, a;
-  if (S.y != null && rc.y !== S.y) for (k in S.A) { a = S.A[k]; a.wq *= P.carry; a.xq *= P.carry; a.wr *= P.carry; a.xr *= P.carry; a.rn *= P.carry; a.rd *= P.carry; }
-  for (k in S.A) { a = S.A[k]; a.wq *= lam; a.xq *= lam; a.wr *= lam; a.xr *= lam; a.rn *= lam; a.rd *= lam; }
+  if (S.y != null && rc.y !== S.y) for (k in S.A) { a = S.A[k]; a.wq *= P.carry; a.xq *= P.carry; a.wr *= P.carry; a.xr *= P.carry; a.rn *= P.carry; a.rd *= P.carry; a.rm *= P.carry; a.ri *= P.carry; }
+  for (k in S.A) { a = S.A[k]; a.wq *= lam; a.xq *= lam; a.wr *= lam; a.xr *= lam; a.rn *= lam; a.rd *= lam; a.rm *= lam; a.ri *= lam; }
   S.y = rc.y; S.n++;
   var res = rc.res || {}, kinds = [['r', 'r'], ['q', 'q']], ki, circ = rc.c;
   for (ki = 0; ki < 2; ki++) {
@@ -262,7 +277,7 @@ function ingest(S, rc) {
     for (id in sc) {
       var s = sc[id]; tk = 't:' + s.team; dk = 'd:' + id;
       if (which === 'r') { // reliability
-        var ad = acc(S, dk), at = acc(S, tk); ad.rn += 1; at.rn += 1; if (s.dnf) { ad.rd += 1; at.rd += 1; }
+        var ad = acc(S, dk), at = acc(S, tk); ad.rn += 1; at.rn += 1; if (s.dnf) { ad.rd += 1; at.rd += 1; if (s.inc) { ad.ri += 1; at.ri += 1; } else { ad.rm += 1; at.rm += 1; } }
       }
       if (s.u == null) continue;
     }
@@ -288,6 +303,10 @@ function ingest(S, rc) {
 function pushTrack(S, circ, key, dev) { var t = (S.track[circ] || (S.track[circ] = {})); (t[key] = t[key] || []).push(dev); if (t[key].length > 6) t[key].shift(); }
 function reliability(S, tk, dk, scale) {
   var P = S.P, a = S.A[dk], b = S.A[tk];
+  if (P.relSplit) { // team-level mechanical failures and driver-level incidents are different things: mechanical belongs to the car, incidents to the driver (and the circuit, applied later)
+    var pm = ((b ? b.rm * scale : 0) + P.kMechT * P.pMech0) / ((b ? b.rn * scale : 0) + P.kMechT), pi = ((a ? a.ri * scale : 0) + P.kIncD * P.pInc0) / ((a ? a.rn * scale : 0) + P.kIncD);
+    return 1 - (1 - pm) * (1 - pi);
+  }
   var pd = ((a ? a.rd * scale : 0) + P.kRelD * P.pDnf0) / ((a ? a.rn * scale : 0) + P.kRelD);
   var pt = ((b ? b.rd * scale : 0) + P.kRelT * P.pDnf0) / ((b ? b.rn * scale : 0) + P.kRelT);
   return P.relMix * pd + (1 - P.relMix) * pt;
@@ -341,6 +360,7 @@ function buildInputs(S, target, opt) {
     var base = P.wq * (P.aT * tq + P.aD * dq) + (1 - P.wq) * (P.aT * tr + P.aD * dr), tr_ = P.wTrack * (P.aT * aT + P.aD * aD);
     inp.paceQ[i] = P.aT * tq + P.aD * dq + tr_; inp.paceR[i] = P.aT * tr + P.aD * dr + tr_;
     inp.paceQ[i] = 0.5 * inp.paceQ[i] + 0.5 * base; inp.paceR[i] = 0.5 * inp.paceR[i] + 0.5 * base;
+    var lp = lapRating(S, tkey); inp.paceQ[i] += P.wLapQ * lp; inp.paceR[i] += P.wLapR * lp;
     inp.pDnf[i] = reliability(S, tkey, dkey, scale);
     inp.wkQ[i] = P.wFpQ * sig.fp[i] + P.wSqQ * sig.sq[i] + P.wSpQ * sig.sp[i] + (tz ? P.testW * tz[i] : 0);
     inp.wkR[i] = P.wFpR * sig.fp[i] + P.wSqR * sig.sq[i] + P.wSpR * sig.sp[i] + (tz ? P.testW * 0.5 * tz[i] : 0);
@@ -598,7 +618,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api; else 
 <script>var FITTED_PARAMS={"sigR":0.5,"sigQ":0.6,"sigTR":0.1,"aD":1.5,"carry":0.5,"wTrack":0,"kTeam":1,"muTeam":-0.4,"pSC":0.2,"scMult":1.2,"kRelD":5,"wGrid":0.6,"relMix":0.8,"kRelT":10,"wFpQ":0.7,"wSqQ":0.4,"wSpQ":0.2,"wFpR":0.3,"wSqR":0,"wSpR":0.35};
 'use strict';
 /* ===== Pit Wall core: helpers, data layers, standings engine ===== */
-var BUILD = 7; // bump with every release; the label shows the season F1 is in, e.g. 2027.1
+var BUILD = 8; // bump with every release; the label shows the season F1 is in, e.g. 2027.1
 function versionLabel() { var y; try { y = activeYear(); } catch (e) { } return (y || new Date().getFullYear()) + '.' + BUILD; }
 var NOW = function () { return window.__NOW ? window.__NOW() : Date.now(); };
 var $ = function (s, r) { return (r || document).querySelector(s); };
