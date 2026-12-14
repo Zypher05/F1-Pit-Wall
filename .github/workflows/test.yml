@@ -17,6 +17,6 @@ jobs:
           node --check site/supabase-shim.js
           node --check site/model.js
           node --check site/params.js
-          node -e "const h=require('fs').readFileSync('site/index.html','utf8');new Function(h.match(/<script>([\s\S]*?)<\/script>/g).map(x=>x.replace(/<\/?script>/g,'')).join('\n'))"
+          for f in site/js/*.js; do node --check "$f"; done
       - name: Tests
         run: node --test tests/*.test.mjs

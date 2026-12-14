@@ -44,3 +44,12 @@ Run one step by hand: `node sync/sync.mjs --calendar` (or `--roster`, `--testing
 - Jolpica asks for light use (a few requests per second). The sync waits between calls.
 - Free Supabase projects can pause after a week without activity, and GitHub switches off scheduled workflows after 60 days without repository activity. Both can be restarted by hand.
 - Credits: F1DB (CC BY 4.0), Open-Meteo (CC BY 4.0), Jolpica, OpenF1, flag-icons (MIT). Keep the credits if you publish it.
+
+## Code layout
+
+- `site/index.html`: only the page shell; it loads the scripts below in this order.
+- `site/app.css`: styles. `site/params.js`: fitted model weights. `site/model.js`: prediction model and backtest (also runs in the web worker and in Node tests).
+- `site/js/core.js` (helpers, time zones), `data.js` (built-in history, database layer, seasons, entities), `predict.js` (worker, forecast store), `ui-now.js` (shell, Now, Forecast), `ui-season.js` (Season, Profiles, settings), `insights.js`, `admin.js`, `boot.js`. Plain scripts, loaded in order, sharing one global scope.
+- `site/data/`: built-in history (`core.txt`, `d*.txt` by decade). `site/circuits.json`: circuit coordinates and time zones.
+- `site/sync-core.mjs`: the sync, shared by the GitHub Action (`sync/sync.mjs`) and the Admin buttons.
+- `tests/`: `node --test tests/*.test.mjs`.
