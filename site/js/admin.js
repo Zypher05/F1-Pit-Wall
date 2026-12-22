@@ -49,7 +49,7 @@ function renderAdmin(v) {
   renderAdminPanel(v); adminSignOut(v);
 }
 async function runAdminSync(steps, say) {
-  var mod = await import('./sync-core.mjs'), who = 'admin'; try { who = (await DB.db.userId()) || 'admin'; } catch (e) { }
+  var mod = await import(new URL('sync-core.mjs', document.baseURI).href), who = 'admin'; try { who = (await DB.db.userId()) || 'admin'; } catch (e) { }
   var io = { by: who, loadJson: function (n) { return fetch(n).then(function (r) { return r.json(); }); }, del: dbDel, say: say || function () { }, now: NOW, sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); }, fetch: function (u) { return fetch(u); },
     get: function (col) { return DB.db.list(col); },
     getOne: function (p) { return DB.db.get(p); },
@@ -59,11 +59,13 @@ async function runAdminSync(steps, say) {
 }
 function adminSyncRun(steps, label) { toast('Updating ' + label.toLowerCase() + '…'); return runAdminSync(steps).then(function (r) { toast(r.errors.length ? 'Updated with errors: ' + r.errors[0] : (r.changes ? label + ' updated (' + r.changes + ' change' + (r.changes > 1 ? 's' : '') + ')' : label + ' already up to date')); render(); }, function (e) { toast('Update failed: ' + (e && e.message || e)); }); }
 function syncCard() {
-  var st = syncStatus(), out = h('pre', { class: 'small', style: 'white-space:pre-wrap;margin:10px 0 0;max-height:240px;overflow:auto;color:var(--mute);display:none' }), btns = [];
+  var st = syncStatus(), out = h('pre', { id: 'synclog', class: 'small', style: 'white-space:pre-wrap;margin:10px 0 0;max-height:240px;overflow:auto;color:var(--mute);display:' + (S.syncLog ? 'block' : 'none') }, S.syncLog || '');
   var info = h('div', { class: 'small muted', text: st ? 'Last automatic update ' + fmtDT(st.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + (st.by === 'sync' ? ' (scheduled job)' : ' (you)') + ' · ' + (st.changes ? st.changes + ' change' + (st.changes > 1 ? 's' : '') : 'nothing changed') + (st.errors && st.errors.length ? ' · problems: ' + st.errors.join(' | ') : '') : 'The scheduled job has not run yet. Press Update everything to fill it in now.' });
   var notes = st && st.notes && st.notes.length ? h('div', { class: 'small', style: 'margin-top:6px;color:var(--mute)' }, st.notes.map(function (n) { return h('div', { text: n.replace(/^! /, '⚠ ') }); })) : null;
-  function run(steps) { btns.forEach(function (b) { b.disabled = true; }); out.style.display = 'block'; out.textContent = 'Updating…\n'; runAdminSync(steps, function (l) { out.textContent += l + '\n'; out.scrollTop = out.scrollHeight; }).then(function (r) { out.textContent += r.errors.length ? 'Finished with problems.' : 'Finished.'; }, function (e) { out.textContent += 'Failed: ' + (e && e.message || e) + '\nA browser may block the data sources; the scheduled job still works.'; }).then(function () { btns.forEach(function (b) { b.disabled = false; }); }); }
-  function b(label, steps, cls) { var x = h('button', { class: 'btn ' + (cls || 'sm'), onclick: function () { run(steps); } }, label); btns.push(x); return x; }
+  /* the log lives in S so it survives the redraws that the update's own writes cause */
+  function log(t) { S.syncLog += t; var el = $('#synclog') || out; el.style.display = 'block'; el.textContent = S.syncLog; el.scrollTop = el.scrollHeight; }
+  function run(steps) { if (S.syncBusy) return; S.syncBusy = true; S.syncLog = ''; log('Updating…\n'); runAdminSync(steps, function (l) { log(l + '\n'); }).then(function (r) { log(r.errors.length ? 'Finished with problems.' : 'Finished.'); }, function (e) { log('Failed: ' + (e && e.message || e) + '\nA browser may block the data sources; the scheduled job still works.'); }).then(function () { S.syncBusy = false; }); }
+  function b(label, steps, cls) { var x = h('button', { class: 'btn ' + (cls || 'sm'), onclick: function () { run(steps); } }, label); return x; }
   return h('div', { class: 'card' }, h('h2', { text: 'Automatic updates' }), h('div', { class: 'small muted', style: 'margin-bottom:8px', text: 'Calendar, session times, teams, drivers, pre-season testing, results and weather update by themselves (about every 30 minutes Friday to Monday, every 6 hours otherwise). Use these buttons to update right now. Your own edits to names, laps and similar details are kept; official times, entries and results overwrite older values.' }), info,
     h('div', { class: 'row', style: 'margin-top:10px;gap:8px;flex-wrap:wrap' }, b('Update everything', ['calendar', 'roster', 'testing', 'results', 'weather'], 'pri'), b('Calendar', ['calendar']), b('Teams and drivers', ['roster']), b('Testing', ['testing']), b('Results', ['results']), b('Weather', ['weather'])), out, notes || h("span"));
 }
