@@ -23,7 +23,7 @@ Sources: Jolpica (Ergast successor; calendar, session times, entries, results), 
 - **Pre-season testing**: every testing day is added with date, time and place, and shows in the Season tab and on Now. After a day ends, each driver's best lap and lap count are filled in. You can edit or add days under Admin, Pre-season testing. Testing laps feed the round 1 forecast at a small weight.
 - **Results**: after a session should have finished, qualifying, race and sprint results are filled in where there is none yet. It never overwrites something you entered (`--overwrite` does). Drivers are matched by 3-letter code, then surname.
 - **Weather**: for every upcoming session within 16 days (needs circuit latitude and longitude), temperature and rain chance go in the weather snapshot.
-- Every write is in the change log with an undo. The last run is stored (`w/_status`) and shown in Admin and at the bottom of the Now tab.
+- The last run is stored (`w/_status`) and shown in Admin and at the bottom of the Now tab.
 - Not covered: sprint qualifying and practice results, penalties on the starting grid (use the Starting grid screen).
 
 Run one step by hand: `node sync/sync.mjs --calendar` (or `--roster`, `--testing`, `--results`, `--weather`; `--dry` to only print).
@@ -31,12 +31,12 @@ Run one step by hand: `node sync/sync.mjs --calendar` (or `--roster`, `--testing
 ## Insights (version 1.2)
 
 - **Title scenarios** (Forecast and Season): exact margins needed to clinch at the next round, who can still win, eliminations, and a position table for the leader.
-- **Forecast accuracy** (Season): the current model re-run before every finished race using only earlier results, before the weekend and with the grid. Runs in the browser worker.
-- **Data freshness**: the Now tab warns when the automatic update is late, a sync step failed, or a race result is missing 5 hours after the start; the footer of every tab shows the same line.
-- **Form, last 5 races** and **other points systems** (Season).
+- **Forecast accuracy** (Forecast): the current model re-run before every finished race using only earlier results, before the weekend and with the grid. Runs in the browser worker.
+- **Data freshness**: the Now tab warns when the automatic update is late, a sync step failed, or a race result is missing 5 hours after the start; otherwise the same line sits at the bottom of the tab.
+- **Form, last 5 races** (Season, Stats).
 - **Race page**: places gained or lost per driver, a grid-to-flag card, and on request a lap chart and tyre strategy from OpenF1 (2023 onwards, fetched by the browser).
 - **Team profile**: season-long teammate head-to-head.
-- **Calendar**: Download .ics on the Season tab, and for database seasons a subscription that follows schedule changes. The feed is the Supabase edge function `supabase/functions/calendar` (deployed with JWT verification off, because calendar apps cannot send a key): `webcal://<project>.supabase.co/functions/v1/calendar?year=2027`. Redeploy after changes with `supabase functions deploy calendar --no-verify-jwt`.
+- **Calendar**: for database seasons, a subscription on the Season tab (Calendar) that follows schedule changes. The feed is the Supabase edge function `supabase/functions/calendar` (deployed with JWT verification off, because calendar apps cannot send a key): `webcal://<project>.supabase.co/functions/v1/calendar?year=2027`. Redeploy after changes with `supabase functions deploy calendar --no-verify-jwt`.
 
 ## Things to know
 
@@ -48,7 +48,7 @@ Run one step by hand: `node sync/sync.mjs --calendar` (or `--roster`, `--testing
 ## Code layout
 
 - `site/index.html`: only the page shell; it loads the scripts below in this order.
-- `site/app.css`: styles. `site/params.js`: fitted model weights. `site/model.js`: prediction model and backtest (also runs in the web worker and in Node tests).
+- `site/app.css`: styles. `site/db.js`: the Supabase connection. `site/params.js`: fitted model weights. `site/model.js`: prediction model and backtest (also runs in the web worker and in Node tests).
 - `site/js/core.js` (helpers, time zones), `data.js` (built-in history, database layer, seasons, entities), `predict.js` (worker, forecast store), `ui-now.js` (shell, Now, Forecast), `ui-season.js` (Season, Profiles, settings), `insights.js`, `admin.js`, `boot.js`. Plain scripts, loaded in order, sharing one global scope.
 - `site/data/`: built-in history (`core.txt`, `d*.txt` by decade). `site/circuits.json`: circuit coordinates and time zones.
 - `site/sync-core.mjs`: the sync, shared by the GitHub Action (`sync/sync.mjs`) and the Admin buttons.

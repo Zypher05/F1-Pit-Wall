@@ -19,85 +19,59 @@ async function ensureYear(y) {
 }
 
 /* ===== database layer (2027+) ===== */
-var DB = { db: null, user: null, admin: false, ready: false, err: null, seasons: {}, races: {}, weather: {}, logs: [], asOf: null, listeners: [] };
+var DB = { db: null, admin: false, ready: false, err: null, seasons: {}, races: {}, weather: {}, asOf: null, listeners: [] };
 var FIRST_EDITABLE = 2027;
 function onDb(fn) { DB.listeners.push(fn); }
 function fireDb() { DB.asOf = NOW(); DB.listeners.forEach(function (f) { try { f(); } catch (e) { console.error(e); } }); }
 async function initDb() {
-  if (!(window.claude && window.claude.use)) { DB.err = 'The page database is not available in this view; baked seasons still work.'; DB.ready = true; fireDb(); return; }
-  var timer = setTimeout(function () { if (!DB.ready) { DB.err = 'The page database did not answer yet; showing baked data only.'; DB.ready = true; fireDb(); } }, 10000);
-  try {
-    DB.user = await window.claude.use('user'); DB.db = await window.claude.use('db');
-    if (DB.user) { var cw = await DB.user.can('data.write'), ce = await DB.user.canEdit(); DB.admin = cw === true && ce !== false; }
-    if (!DB.db) { DB.err = 'Sign in to Claude to load seasons from 2027 onwards.'; clearTimeout(timer); DB.ready = true; fireDb(); return; }
-    var first = { s: false, r: false };
-    function sub(col) {
-      DB.db.collection(col).onSnapshot(function (snap) { var m = {}; snap.docs.forEach(function (d) { m[d.id] = d.data(); }); DB['_' + col] = m; first[col] = true; if (first.s && first.r) { clearTimeout(timer); DB.ready = true; } DB.err = null; applyDb(); }, function (e) { DB.err = 'Could not read the page database (' + (e && e.code || 'error') + ').'; DB.ready = true; fireDb(); });
-    }
-    sub('s'); sub('r');
-    DB.db.collection('w').onSnapshot(function (snap) { var m = {}; snap.docs.forEach(function (d) { m[d.id] = d.data(); }); DB.weather = m; fireDb(); }, function () { });
-    if (DB.admin) DB.db.collection('log').orderBy('t', 'desc').limit(100).onSnapshot(function (snap) { DB.logs = snap.docs.map(function (d) { return Object.assign({ id: d.id }, d.data()); }); fireDb(); }, function () { });
-  } catch (e) { DB.err = 'The page database is unavailable (' + (e && e.code || e) + ').'; clearTimeout(timer); DB.ready = true; fireDb(); }
+  if (!window.PWDB) { DB.err = 'The database is not reachable, so only built-in seasons are shown.'; DB.ready = true; fireDb(); return; }
+  var timer = setTimeout(function () { if (!DB.ready) { DB.err = 'The database did not answer yet; showing built-in data only.'; DB.ready = true; fireDb(); } }, 10000);
+  DB.db = window.PWDB;
+  try { DB.admin = await DB.db.isAdmin(); } catch (e) { DB.admin = false; }
+  var first = { s: false, r: false };
+  function sub(col) {
+    DB.db.watch(col, function (m) { DB['_' + col] = m; first[col] = true; if (first.s && first.r) { clearTimeout(timer); DB.ready = true; } DB.err = null; applyDb(); }, function (e) { DB.err = 'Could not read the database (' + (e && e.code || 'error') + ').'; DB.ready = true; fireDb(); });
+  }
+  sub('s'); sub('r');
+  DB.db.watch('w', function (m) { DB.weather = m; fireDb(); });
 }
-function applyDb() { DB.seasons = DB._s || {}; DB.races = DB._r || {}; DB.seasonCache = {}; fireDb(); }
+function applyDb() { DB.seasons = DB._s || {}; DB.races = DB._r || {}; fireDb(); }
 async function dbSet(path, data, cas) { // cas = { v: stored version, f: 'v' | 'upd' }: write only if the stored copy is still the one we started from
-  if (!DB.db) throw new Error('No database'); var d = DB.db.doc(path), body = JSON.parse(JSON.stringify(data));
-  if (cas && d.setIf) await d.setIf(body, cas.v, cas.f); else await d.set(body);
+  if (!DB.db) throw new Error('No database'); var body = JSON.parse(JSON.stringify(data));
+  if (cas) await DB.db.setIf(path, body, cas.v, cas.f); else await DB.db.set(path, body);
 }
-async function dbDel(path) { if (!DB.db) throw new Error('No database'); await DB.db.doc(path).delete(); }
+async function dbDel(path) { if (!DB.db) throw new Error('No database'); await DB.db.del(path); }
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
-async function logChange(what, path, before, after) {
-  var by = null; try { by = DB.user && DB.user.id ? await DB.user.id() : null; } catch (e) { }
-  var id = uid(); var rec = { t: NOW(), by: by, what: what, path: path, before: before == null ? null : JSON.stringify(before), after: after == null ? null : JSON.stringify(after) };
-  if (rec.before && rec.before.length > 120000) { rec.before = null; rec.big = 1; } if (rec.after && rec.after.length > 120000) rec.after = null;
-  try { await DB.db.doc('log/' + id).set(rec); } catch (e) { console.warn('log failed', e); }
-}
-async function writeDoc(path, data, what) { // single write path for every admin change: logs before/after
+async function writeDoc(path, data) { // single write path for every admin change
   var cur = path.split('/'), col = cur[0], id = cur[1], before = (col === 's' ? DB.seasons : col === 'r' ? DB.races : {})[id] || null;
   var cas = null; if (col === 's' || col === 'r') { var f = col === 's' ? 'v' : 'upd'; cas = { f: f, v: before ? before[f] : null }; if (before && before[f] == null) cas = null; }
   if (data === null) await dbDel(path); else await dbSet(path, data, cas);
-  await logChange(what, path, before, data);
-}
-async function undoLog(entry) {
-  var cur = entry.path.split('/'), col = cur[0], id = cur[1], now = (col === 's' ? DB.seasons : DB.races)[id] || null;
-  var before = entry.before ? JSON.parse(entry.before) : null;
-  if (entry.part && now) { /* a partial entry only holds the parts that changed: put them back on the current copy */
-    var whole = JSON.parse(JSON.stringify(now)), fld = col === 's' ? 'v' : 'upd', cas = now[fld] != null ? { f: fld, v: now[fld] } : null;
-    (entry.keys || []).forEach(function (k) { if (before && k in before) whole[k] = before[k]; else delete whole[k]; });
-    whole[fld] = fld === 'v' ? (+now.v || 0) + 1 : NOW();
-    await dbSet(entry.path, whole, cas); await logChange('Undo: ' + entry.what, entry.path, now, whole); return;
-  }
-  if (entry.big && !before) throw new Error('This change was too large to keep an undo copy.');
-  var f2 = col === 's' ? 'v' : 'upd', cas2 = (col === 's' || col === 'r') && now && now[f2] != null ? { f: f2, v: now[f2] } : null;
-  if (before === null) await dbDel(entry.path); else { if (before && (col === 's' || col === 'r')) before[f2] = f2 === 'v' ? ((now && +now.v) || 0) + 1 : NOW(); /* the restored copy gets a newer token, so a stale editor cannot overwrite it */ await dbSet(entry.path, before, cas2); }
-  await logChange('Undo: ' + entry.what, entry.path, now, before);
 }
 
 /* ===== entities: drivers, teams, circuits (baked dictionary + admin overrides) ===== */
-var COL = { mercedes: '#27F4D2', ferrari: '#E80020', mclaren: '#FF8000', 'red-bull': '#3671C6', 'aston-martin': '#229971', alpine: '#FF87BC', williams: '#64C4FF', 'racing-bulls': '#6692FF', haas: '#B6BABD', audi: '#F50537', cadillac: '#8C9196', sauber: '#52E252', 'alfa-romeo': '#C92D4B', alphatauri: '#5E8FAA', renault: '#FFF500', lotus: '#FFB800', 'force-india': '#FF80C7', 'racing-point': '#F596C8' };
+var COL = { mercedes: '#27F4D2', ferrari: '#E80020', mclaren: '#FF8000', 'red-bull': '#3671C6', 'aston-martin': '#229971', alpine: '#FF87BC', williams: '#64C4FF', 'racing-bulls': '#8E7CFF', haas: '#D5D9DC', audi: '#A89675', cadillac: '#6E747C', sauber: '#52E252', 'alfa-romeo': '#C92D4B', alphatauri: '#5E8FAA', renault: '#FFF500', lotus: '#FFB800', 'force-india': '#FF80C7', 'racing-point': '#F596C8' };
 COL['toro-rosso'] = '#469BFF';
-var PATTERN = { 'racing-bulls': 'stripe', haas: 'dots', cadillac: 'stripe', williams: 'none', audi: 'none', alpine: 'none' };
 function hashCol(id) { var x = 0, i; for (i = 0; i < id.length; i++) x = (x * 31 + id.charCodeAt(i)) >>> 0; return 'hsl(' + (x % 360) + ' 38% 52%)'; }
 function dbEntity(kind, id) { var best = null, y; for (y in DB.seasons) { var s = DB.seasons[y], l = s[kind]; if (l) for (var i = 0; i < l.length; i++) if (l[i].id === id) best = l[i]; } return best; }
 function driverInfo(id) {
   var e = dbEntity('drivers', id), b = BAKED.dict && BAKED.dict.D[id];
-  if (e) return { id: id, first: e.first || '', last: e.last || e.name || id, name: ((e.first || '') + ' ' + (e.last || e.name || id)).trim(), code: (e.code || '').toUpperCase(), num: e.number, nat: e.nat, photo: e.photo, dob: e.dob || (b && b[5]), career: b && b[6] };
+  if (e) return { id: id, first: e.first || '', last: e.last || e.name || id, name: ((e.first || '') + ' ' + (e.last || e.name || id)).trim(), code: (e.code || '').toUpperCase(), num: e.number, nat: e.nat, dob: e.dob || (b && b[5]), career: b && b[6] };
   if (b) return { id: id, first: b[0], last: b[1], name: b[0] + ' ' + b[1], code: b[2], num: b[3], nat: b[4], dob: b[5], career: b[6] };
   return { id: id, first: '', last: id, name: id, code: id.slice(0, 3).toUpperCase(), num: null, nat: null };
 }
 function teamInfo(id, y) {
   var e = dbEntity('teams', id), b = BAKED.dict && BAKED.dict.C[id];
   var col = e && e.color || COL[id] || hashCol(id);
-  if (e) return { id: id, name: e.name, full: e.name, nat: e.nat, color: col, logo: e.logo, pattern: e.pattern || PATTERN[id] || 'none', career: b && b[3], verified: false };
-  if (b) return { id: id, name: b[0], full: b[1], nat: b[2], color: col, pattern: PATTERN[id] || 'none', career: b[3], verified: false };
-  return { id: id, name: id, full: id, color: col, pattern: 'none' };
+  if (e) return { id: id, name: e.name, full: e.name, nat: e.nat, color: col, career: b && b[3] };
+  if (b) return { id: id, name: b[0], full: b[1], nat: b[2], color: col, career: b[3] };
+  return { id: id, name: id, full: id, color: col };
 }
 function circuitInfo(id) { var b = BAKED.dict && BAKED.dict.CI[id]; return b ? { id: id, name: b[0], place: b[1], ctry: b[2], lat: b[3], lon: b[4], tz: b[5] } : { id: id, name: id }; }
 function flagCode(countryId) { var c = BAKED.dict && BAKED.dict.CT[countryId], a = c && c[0]; if (!a && countryId && countryId.length === 2) a = countryId; return a && /^[A-Za-z]{2}$/.test(a) ? a.toLowerCase() : null; }
 /* flat SVG flags (flag-icons, MIT) served from flags/xx.svg; an unknown country gets an empty placeholder of the same size */
 function flagEl(countryId, w) { var k = flagCode(countryId), width = w || 24, hgt = Math.round(width * 3 / 4); if (!k) return h('span', { class: 'flag-img none', style: 'width:' + width + 'px;height:' + hgt + 'px' }); var im = h('img', { class: 'flag-img', src: 'flags/' + k + '.svg', alt: '', width: width, height: hgt, loading: 'lazy', decoding: 'async', style: 'width:' + width + 'px;height:' + hgt + 'px' }); im.onerror = function () { im.className = 'flag-img none'; im.removeAttribute('src'); }; return im; }
 function countryName(id) { var c = BAKED.dict && BAKED.dict.CT[id]; return c ? c[1] : (id || ''); }
-function teamBar(id) { var t = teamInfo(id), s = 'background:' + t.color; if (t.pattern === 'stripe') s = 'background:repeating-linear-gradient(135deg,' + t.color + ' 0 3px,#fff 3px 5px)'; else if (t.pattern === 'dots') s = 'background:radial-gradient(#0008 1.2px,' + t.color + ' 1.5px) 0 0/4px 4px'; return h('span', { class: 'bar', style: s, 'aria-hidden': 'true' }); }
+function teamBar(id) { return h('span', { class: 'bar', style: 'background:' + teamInfo(id).color, 'aria-hidden': 'true' }); }
 function tcol(id) { return teamInfo(id).color; }
 
 /* ===== seasons (baked + admin) normalised ===== */

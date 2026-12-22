@@ -72,7 +72,7 @@ function maxRacePoints(season, r) { var R = season.rules; return (R.race[0] || 2
 function battles(res, season, race, fav, count) {
   if (!res) return []; var st = computeStandings(season), n = res.ids.length, idx = {}, out = [], i, j; res.ids.forEach(function (id, k) { idx[id] = k; });
   var dm = {}; st.drivers.forEach(function (d) { dm[d.id] = d; }); var tm = {}; st.teams.forEach(function (t) { tm[t.id] = t; });
-  var team = {}; res.drivers.forEach(function (d, k) { }); var tOf = {}; (FC.cur && FC.cur.spec ? FC.cur.spec.target.drivers : []).forEach(function (d) { tOf[d.id] = d.team; });
+  var tOf = {}; (FC.cur && FC.cur.spec ? FC.cur.spec.target.drivers : []).forEach(function (d) { tOf[d.id] = d.team; });
   var remaining = season.races.filter(function (r) { return !(r.res.r && r.res.r.length); }).length, gapsLeft = remaining * 26;
   for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) {
     var p = res.h2h[i * n + j], q = res.h2h[j * n + i], tot = p + q || 1, pa = p / tot, close = 1 - Math.abs(2 * pa - 1);
@@ -93,5 +93,5 @@ function battles(res, season, race, fav, count) {
   out.sort(function (x, y) { return y.score - x.score; });
   var cnt = {}, pick = [];
   out.forEach(function (b) { if (pick.length >= (count || 5)) return; if ((cnt[b.a] || 0) >= 2 || (cnt[b.b] || 0) >= 2) return; pick.push(b); cnt[b.a] = (cnt[b.a] || 0) + 1; cnt[b.b] = (cnt[b.b] || 0) + 1; });
-  pick.all = out; return pick;
+  return pick;
 }

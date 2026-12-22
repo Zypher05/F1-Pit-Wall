@@ -11,21 +11,8 @@ const NOW = () => (IO && IO.now ? IO.now() : Date.now()), sleep = ms => IO.sleep
 function say(...a) { const l = a.join(' '); LOG.push(l); if (IO && IO.say) IO.say(l); }
 function warnx(...a) { const l = '! ' + a.join(' '); LOG.push(l); if (IO && IO.say) IO.say(l); }
 const dbGet = col => IO.get(col);
-async function dbPut(path, data) { if (DRY) { say('[dry] write', path); return; } await IO.put(path, data); if (!/^(log\/|w\/_status)/.test(path)) WRITES++; }
+async function dbPut(path, data) { if (DRY) { say('[dry] write', path); return; } await IO.put(path, data); if (!/^w\/_status/.test(path)) WRITES++; }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-async function logChange(what, path, before, after) {
-  // A season or result that changed only in a few top-level parts is logged as just those parts (`keys`), which keeps the log small; undo puts those parts back.
-  if (before && after && typeof before === 'object' && typeof after === 'object' && /^[sr]\//.test(path)) {
-    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(k => k !== 'v' && k !== 'upd' && !same(before[k], after[k]));
-    if (keys.length && keys.length < Object.keys(after).length - 1) {
-      const pick = o => { const r = {}; for (const k of keys) if (k in o) r[k] = o[k]; return JSON.stringify(r); };
-      const id = NOW().toString(36) + Math.random().toString(36).slice(2, 6);
-      await dbPut('log/' + id, { t: NOW(), by: IO.by || 'sync', what, path, before: pick(before), after: pick(after), keys, part: 1 }); return;
-    }
-  }
-  const id = NOW().toString(36) + Math.random().toString(36).slice(2, 6), B = before == null ? null : JSON.stringify(before), A = after == null ? null : JSON.stringify(after);
-  await dbPut('log/' + id, { t: NOW(), by: IO.by || 'sync', what, path, before: B && B.length > 120000 ? null : B, after: A && A.length > 120000 ? null : A, big: B && B.length > 120000 ? 1 : undefined });
-}
 async function getJson(url, retry = 1) {
   const r = await IO.fetch(url);
   if (r.status === 429 && retry > 0) { await sleep(2500); return getJson(url, retry - 1); }
@@ -66,7 +53,7 @@ async function updateSeason(y, what, mutate, base) {
     if (fresh.length) { warnx(`${y}: not written (${what}): ${fresh.slice(0, 4).join('; ')}`); return cur; }
     doc.v = (cur.v || 0) + 1; doc.upd = NOW();
     if (DRY) { say('[dry] write s/' + y); return doc; }
-    if (await IO.putIf('s/' + y, doc, cur.v == null ? undefined : cur.v, 'v')) { WRITES++; await logChange(what, 's/' + y, cur, doc); return doc; }
+    if (await IO.putIf('s/' + y, doc, cur.v == null ? undefined : cur.v, 'v')) { WRITES++; return doc; }
     warnx(`${y} was changed while the sync ran (attempt ${attempt + 1}), reading it again`); await sleep(600);
   }
   throw new Error(`season ${y} kept changing, will try again next run`);
@@ -114,7 +101,7 @@ const sameRace = (rec, r) => norm(rec.name) === norm(r.name) || (rec.circuit && 
 async function syncCalendar(seasons) {
   const have = new Set(seasons.map(s => s.y)), last = Math.max(...seasons.map(s => s.y), FIRST_EDITABLE - 1);
   // Start the next year automatically when its calendar is out: copy teams, drivers and rules from the latest season you manage.
-  if (seasons.length) { const prev = seasons.find(s => s.y === last), ny = last + 1; if (prev && !have.has(ny)) { try { const c = await fetchCalendar(ny); if (c.races.length) { const doc = { y: ny, teams: clone(prev.teams || []), drivers: clone(prev.drivers || []), cal: [], testing: [], rules: clone(prev.rules || {}), v: 1, upd: NOW() }; if (DRY) say('[dry] start', ny); else if (await IO.putIf('s/' + ny, doc, null, 'v')) { WRITES++; await logChange(`Sync: started ${ny} from ${last}`, 's/' + ny, null, doc); say('calendar: started', ny); seasons.push(doc); } } } catch (e) { warnx('calendar start', ny, e.message); } } }
+  if (seasons.length) { const prev = seasons.find(s => s.y === last), ny = last + 1; if (prev && !have.has(ny)) { try { const c = await fetchCalendar(ny); if (c.races.length) { const doc = { y: ny, teams: clone(prev.teams || []), drivers: clone(prev.drivers || []), cal: [], testing: [], rules: clone(prev.rules || {}), v: 1, upd: NOW() }; if (DRY) say('[dry] start', ny); else if (await IO.putIf('s/' + ny, doc, null, 'v')) { WRITES++; say('calendar: started', ny); seasons.push(doc); } } } catch (e) { warnx('calendar start', ny, e.message); } } }
   for (const s of seasons) {
     let c; try { await sleep(400); c = await fetchCalendar(s.y); } catch (e) { warnx('calendar', s.y, e.message); continue; }
     if (!c.races.length) { say('calendar', s.y, ': not published yet (Jolpica and OpenF1 have no rounds)'); continue; }
@@ -195,7 +182,7 @@ async function writeResult(key, y, n, got, todo, base, what) { // fills only wha
     for (const k of todo) if (got[k] && got[k].length && (OVERWRITE || !(doc.res[k] && doc.res[k].length))) { doc.res[k] = got[k]; any = true; }
     if (!any) return false; doc.upd = NOW();
     if (DRY) { say('[dry] write r/' + key); return true; }
-    if (await IO.putIf('r/' + key, doc, fresh ? fresh.upd : null, 'upd')) { WRITES++; await logChange(what, 'r/' + key, fresh, doc); return true; }
+    if (await IO.putIf('r/' + key, doc, fresh ? fresh.upd : null, 'upd')) { WRITES++; return true; }
     warnx(`results ${key} changed while the sync ran, checking again`); await sleep(600);
   }
   return false;

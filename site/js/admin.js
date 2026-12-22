@@ -1,5 +1,5 @@
 'use strict';
-/* ===== Admin: season setup, validation, change log, backup, one result-entry component ===== */
+/* ===== Admin: season setup, validation, one result-entry component ===== */
 S.adminYear = null;
 function adminYears() { return Object.keys(DB.seasons).map(Number).sort(function (a, b) { return a - b; }); }
 function validateSeason(doc) {
@@ -28,34 +28,33 @@ function guard(p) { return p.catch(function (e) { toast(e && e.message || 'Could
 function slug(s) { return String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || uid(); }
 function countrySelect(val, onch) { var sel = h('select', { onchange: function () { onch && onch(sel.value); } }, h('option', { value: '' }, '—')); var ct = BAKED.dict.CT; Object.keys(ct).sort(function (a, b) { return ct[a][1].localeCompare(ct[b][1]); }).forEach(function (k) { sel.appendChild(h('option', { value: k, selected: k === val ? '' : null }, ct[k][1])); }); return sel; }
 function fld(label, input) { return h('label', { class: 'field' }, h('span', { text: label }), input); }
-async function uploadAsset(file) { var a = await window.claude.use('assets'); if (!a) throw new Error('Uploads need the assets capability (editors only).'); var r = await a.upload(file); return r.id; }
 /* ----- Admin screen ----- */
 function adminSignIn(v) {
   var msg = h('div', { class: 'small', style: 'color:var(--bad);min-height:18px;margin-bottom:8px', role: 'alert' }), em = h('input', { type: 'email', autocomplete: 'username', placeholder: 'Email', required: '' }), pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Password', required: '' }), go = h('button', { class: 'btn pri', type: 'submit', style: 'width:100%' }, 'Sign in');
-  var f = h('form', { class: 'card', onsubmit: async function (ev) { ev.preventDefault(); go.disabled = true; msg.textContent = ''; try { await window.PW_AUTH.signIn(em.value.trim(), pw.value); location.hash = 'admin'; location.reload(); } catch (e) { msg.textContent = e && e.message || 'Could not sign in'; go.disabled = false; } } }, h('h2', { text: 'Admin sign in' }), h('label', { class: 'field' }, 'Email', em), h('label', { class: 'field' }, 'Password', pw), msg, go);
+  var f = h('form', { class: 'card', onsubmit: async function (ev) { ev.preventDefault(); go.disabled = true; msg.textContent = ''; try { await window.PWDB.signIn(em.value.trim(), pw.value); location.hash = 'admin'; location.reload(); } catch (e) { msg.textContent = e && e.message || 'Could not sign in'; go.disabled = false; } } }, h('h2', { text: 'Admin sign in' }), h('label', { class: 'field' }, 'Email', em), h('label', { class: 'field' }, 'Password', pw), msg, go);
   v.appendChild(f); v.appendChild(h('div', { class: 'small muted', text: 'Only the owner can edit. Everyone else uses the read-only app.' }));
 }
 function adminSignOut(v) {
-  if (!window.PW_AUTH) return;
-  v.appendChild(h('button', { class: 'btn', style: 'width:100%;margin-top:16px', onclick: async function () { try { await window.PW_AUTH.signOut(); } catch (e) { } location.hash = 'now'; location.reload(); } }, 'Sign out'));
+  if (!window.PWDB) return;
+  v.appendChild(h('button', { class: 'btn', style: 'width:100%;margin-top:16px', onclick: async function () { try { await window.PWDB.signOut(); } catch (e) { } location.hash = 'now'; location.reload(); } }, 'Sign out'));
 }
 function renderAdmin(v) {
   v.appendChild(topBar('Admin'));
   if (!DB.admin) {
-    if (!window.PW_AUTH) { v.appendChild(h('div', { class: 'msg', text: 'Only the owner can edit. Viewers get the read-only app.' })); return; }
+    if (!window.PWDB) { v.appendChild(h('div', { class: 'msg', text: 'Only the owner can edit. Viewers get the read-only app.' })); return; }
     var box = h('div'); v.appendChild(box);
-    window.PW_AUTH.session().then(function (s) { if (s) { box.appendChild(h('div', { class: 'msg', text: 'You are signed in, but this account is not an admin.' })); adminSignOut(box); } else adminSignIn(box); }, function () { adminSignIn(box); });
+    window.PWDB.session().then(function (s) { if (s) { box.appendChild(h('div', { class: 'msg', text: 'You are signed in, but this account is not an admin.' })); adminSignOut(box); } else adminSignIn(box); }, function () { adminSignIn(box); });
     return;
   }
   renderAdminPanel(v); adminSignOut(v);
 }
 async function runAdminSync(steps, say) {
-  var mod = await import('./sync-core.mjs'), who = 'admin'; try { who = (DB.user && DB.user.id ? await DB.user.id() : null) || 'admin'; } catch (e) { }
-  var io = { by: who, loadJson: function (n) { return fetch(n).then(function (r) { return r.json(); }); }, del: function (p) { return dbDel(p); }, say: say || function () { }, now: NOW, sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); }, fetch: function (u) { return fetch(u); },
-    get: async function (col) { var sn = await DB.db.collection(col).get(); return sn.docs.map(function (d) { return { path: col + '/' + d.id, data: d.data() }; }); },
-    getOne: async function (p) { var sn = await DB.db.doc(p).get(); return sn && sn.exists ? sn.data() : null; },
+  var mod = await import('./sync-core.mjs'), who = 'admin'; try { who = (await DB.db.userId()) || 'admin'; } catch (e) { }
+  var io = { by: who, loadJson: function (n) { return fetch(n).then(function (r) { return r.json(); }); }, del: dbDel, say: say || function () { }, now: NOW, sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); }, fetch: function (u) { return fetch(u); },
+    get: function (col) { return DB.db.list(col); },
+    getOne: function (p) { return DB.db.get(p); },
     put: function (p, d) { return dbSet(p, d); },
-    putIf: async function (p, d, expect, field) { try { await DB.db.doc(p).setIf(JSON.parse(JSON.stringify(d)), expect, field); return true; } catch (e) { if (e && e.code === 'conflict') return false; throw e; } } };
+    putIf: async function (p, d, expect, field) { try { await DB.db.setIf(p, JSON.parse(JSON.stringify(d)), expect, field); return true; } catch (e) { if (e && e.code === 'conflict') return false; throw e; } } };
   return mod.runSync(io, { steps: steps });
 }
 function adminSyncRun(steps, label) { toast('Updating ' + label.toLowerCase() + '…'); return runAdminSync(steps).then(function (r) { toast(r.errors.length ? 'Updated with errors: ' + r.errors[0] : (r.changes ? label + ' updated (' + r.changes + ' change' + (r.changes > 1 ? 's' : '') + ')' : label + ' already up to date')); render(); }, function (e) { toast('Update failed: ' + (e && e.message || e)); }); }
@@ -85,14 +84,12 @@ function renderAdminPanel(v) {
   v.appendChild(acc('Scoring rules', false, rulesAdmin(y, doc)));
   v.appendChild(acc('Pre-season testing', false, testAdmin(y, doc), String((doc.testing || []).length)));
   v.appendChild(acc('Weather snapshot', false, weatherAdmin(y, doc)));
-  v.appendChild(acc('Change log', false, logAdmin(), String(DB.logs.length)));
-  v.appendChild(acc('Backup', false, backupAdmin()));
   v.appendChild(h('div', { class: 'small muted', style: 'margin-top:8px', text: 'Seasons up to ' + BAKED.last + ' are built in and cannot be edited by anyone.' }));
 }
 async function createSeason(y) {
   var from = y - 1, teams = [], drivers = [];
   if (DB.seasons[from]) { teams = JSON.parse(JSON.stringify(DB.seasons[from].teams || [])); drivers = JSON.parse(JSON.stringify(DB.seasons[from].drivers || [])); }
-  else { var s = getSeason(BAKED.last), st = computeStandings(s), tin = {}; seasonRoster(s).forEach(function (r) { var d = driverInfo(r.id); if (!tin[r.team]) { var t = teamInfo(r.team); tin[r.team] = 1; teams.push({ id: r.team, name: t.name, color: /^#/.test(t.color) ? t.color : '#888888', nat: t.nat, pattern: t.pattern === 'none' ? '' : t.pattern }); } drivers.push({ id: r.id, first: d.first, last: d.last, code: d.code, number: r.num != null ? r.num : d.num, nat: d.nat, team: r.team }); }); }
+  else { var s = getSeason(BAKED.last), st = computeStandings(s), tin = {}; seasonRoster(s).forEach(function (r) { var d = driverInfo(r.id); if (!tin[r.team]) { var t = teamInfo(r.team); tin[r.team] = 1; teams.push({ id: r.team, name: t.name, color: /^#/.test(t.color) ? t.color : '#888888', nat: t.nat }); } drivers.push({ id: r.id, first: d.first, last: d.last, code: d.code, number: r.num != null ? r.num : d.num, nat: d.nat, team: r.team }); }); }
   try { await guard(writeDoc('s/' + y, { y: y, teams: teams, drivers: drivers, cal: [], testing: [], rules: { race: DEFAULT_RULES.race, sprint: DEFAULT_RULES.sprint, flPoint: false, shortFactor: 0.5 }, v: 1, upd: NOW() }, 'Start ' + y + ' from ' + from)); S.adminYear = y; render(); adminSyncRun(['calendar', 'roster', 'testing'], 'Season ' + y); } catch (e) { }
 }
 function listAdmin(items, rowFn, addLabel, onAdd) { var d = h('div'); items.forEach(function (it, i) { d.appendChild(rowFn(it, i)); }); d.appendChild(h('button', { class: 'btn', style: 'margin-top:10px', onclick: onAdd }, addLabel)); return d; }
@@ -100,12 +97,11 @@ function teamsAdmin(y, doc) {
   return listAdmin(doc.teams || [], function (t) { return h('div', { class: 'row', style: 'min-height:46px;border-bottom:1px solid var(--line)' }, h('span', { class: 'bar', style: 'background:' + (t.color || '#888') }), h('span', { class: 'grow', text: t.name }), h('button', { class: 'btn sm', onclick: function () { teamForm(y, t); } }, 'Edit')); }, '+ Add team', function () { teamForm(y, null); });
 }
 function teamForm(y, t) {
-  var m = Object.assign({ color: '#808080', pattern: '' }, t || {}), body = h('div'), logoNote = h('div', { class: 'small muted', text: m.logo ? 'Logo uploaded.' : 'No logo yet (official logos are not embedded; upload yours).' });
+  var m = Object.assign({ color: '#808080' }, t || {}), body = h('div');
   var name = h('input', { value: m.name || '' }), col = h('input', { type: 'color', value: m.color }), hex = h('input', { value: m.color, maxlength: 7 }); col.oninput = function () { hex.value = col.value; }; hex.oninput = function () { if (/^#[0-9a-fA-F]{6}$/.test(hex.value)) col.value = hex.value; };
-  var pat = h('select', null, [['', 'Solid'], ['stripe', 'Stripes'], ['dots', 'Dots']].map(function (p) { return h('option', { value: p[0], selected: p[0] === (m.pattern || '') ? '' : null }, p[1]); })), nat = countrySelect(m.nat), file = h('input', { type: 'file', accept: 'image/*' });
-  file.onchange = async function () { try { m.logo = await uploadAsset(file.files[0]); logoNote.textContent = 'Logo uploaded.'; } catch (e) { toast(e.message); } };
-  body.appendChild(fld('Name', name)); body.appendChild(h('div', { class: 'grid2' }, fld('Official colour', col), fld('Hex', hex))); body.appendChild(h('div', { class: 'grid2' }, fld('Pattern (to tell close colours apart)', pat), fld('Country', nat))); body.appendChild(fld('Logo (optional)', file)); body.appendChild(logoNote);
-  var row = h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn pri', onclick: function () { guard(saveSeason(y, function (doc) { var rec = { id: m.id || slug(name.value), name: name.value.trim(), color: hex.value, pattern: pat.value, nat: nat.value, logo: m.logo }; var i = doc.teams.findIndex(function (x) { return x.id === rec.id; }); if (i >= 0) doc.teams[i] = rec; else doc.teams.push(rec); }, (t ? 'Edit team ' : 'Add team ') + name.value)).then(function () { bg._close(); render(); }, function () { }); } }, 'Save'));
+  var nat = countrySelect(m.nat);
+  body.appendChild(fld('Name', name)); body.appendChild(h('div', { class: 'grid2' }, fld('Official colour', col), fld('Hex', hex))); body.appendChild(fld('Country', nat));
+  var row = h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn pri', onclick: function () { guard(saveSeason(y, function (doc) { var rec = { id: m.id || slug(name.value), name: name.value.trim(), color: hex.value, nat: nat.value }; var i = doc.teams.findIndex(function (x) { return x.id === rec.id; }); if (i >= 0) doc.teams[i] = rec; else doc.teams.push(rec); }, (t ? 'Edit team ' : 'Add team ') + name.value)).then(function () { bg._close(); render(); }, function () { }); } }, 'Save'));
   if (t) row.appendChild(h('button', { class: 'btn', onclick: function () { guard(saveSeason(y, function (doc) { if (doc.drivers.some(function (d) { return d.team === t.id && d.active !== false; })) throw new Error('Move or remove its drivers first.'); doc.teams = doc.teams.filter(function (x) { return x.id !== t.id; }); }, 'Remove team ' + t.name)).then(function () { bg._close(); render(); }, function () { }); } }, 'Remove')); body.appendChild(row);
   var bg = sheet(t ? 'Edit team' : 'Add team', body);
 }
@@ -113,10 +109,9 @@ function driversAdmin(y, doc) {
   return listAdmin(doc.drivers || [], function (d) { return h('div', { class: 'row', style: 'min-height:46px;border-bottom:1px solid var(--line);opacity:' + (d.active === false ? .5 : 1) }, h('span', { class: 'bar', style: 'background:' + ((doc.teams.filter(function (t) { return t.id === d.team; })[0] || {}).color || '#888') }), h('span', { class: 'code', style: 'width:44px', text: d.code }), h('span', { class: 'grow', text: d.first + ' ' + d.last + (d.number != null ? '  #' + d.number : '') }), h('button', { class: 'btn sm', onclick: function () { driverForm(y, d); } }, 'Edit')); }, '+ Add driver', function () { driverForm(y, null); });
 }
 function driverForm(y, d) {
-  var m = Object.assign({ active: true }, d || {}), doc = DB.seasons[y], body = h('div'), first = h('input', { value: m.first || '' }), last = h('input', { value: m.last || '' }), code = h('input', { value: m.code || '', maxlength: 3, style: 'text-transform:uppercase' }), num = h('input', { type: 'number', value: m.number == null ? '' : m.number }), nat = countrySelect(m.nat), team = h('select', null, h('option', { value: '' }, '— team —'), doc.teams.map(function (t) { return h('option', { value: t.id, selected: t.id === m.team ? '' : null }, t.name); })), act = h('input', { type: 'checkbox', checked: m.active !== false ? '' : null }), lockd = h('input', { type: 'checkbox', checked: m.lock ? '' : null }), file = h('input', { type: 'file', accept: 'image/*' });
-  file.onchange = async function () { try { m.photo = await uploadAsset(file.files[0]); toast('Photo uploaded'); } catch (e) { toast(e.message); } };
-  body.appendChild(h('div', { class: 'grid2' }, fld('First name', first), fld('Last name', last))); body.appendChild(h('div', { class: 'grid3' }, fld('Code (3 letters)', code), fld('Number', num), fld('Country', nat))); body.appendChild(fld('Team', team)); body.appendChild(fld('Photo (optional)', file)); body.appendChild(h('label', { class: 'row', style: 'min-height:40px' }, act, h('span', { text: 'On the grid this season' }))); body.appendChild(h('label', { class: 'row', style: 'min-height:40px' }, lockd, h('span', { text: 'Lock: automatic updates leave this driver alone' })));
-  body.appendChild(h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn pri', onclick: function () { guard(saveSeason(y, function (dc) { var rec = { id: m.id || slug(first.value + '-' + last.value), first: first.value.trim(), last: last.value.trim(), code: code.value.toUpperCase(), number: num.value === '' ? null : +num.value, nat: nat.value, team: team.value, photo: m.photo, active: act.checked }; var edited = d && (rec.active !== (d.active !== false) || rec.team !== d.team || rec.number !== (d.number == null ? null : d.number)), untouched = lockd.checked === !!m.lock; if (lockd.checked || (edited && untouched)) rec.lock = true; var i = dc.drivers.findIndex(function (x) { return x.id === rec.id; }); if (i >= 0) dc.drivers[i] = rec; else dc.drivers.push(rec); }, (d ? 'Edit driver ' : 'Add driver ') + code.value.toUpperCase())).then(function () { bg._close(); render(); }, function () { }); } }, 'Save')));
+  var m = Object.assign({ active: true }, d || {}), doc = DB.seasons[y], body = h('div'), first = h('input', { value: m.first || '' }), last = h('input', { value: m.last || '' }), code = h('input', { value: m.code || '', maxlength: 3, style: 'text-transform:uppercase' }), num = h('input', { type: 'number', value: m.number == null ? '' : m.number }), nat = countrySelect(m.nat), team = h('select', null, h('option', { value: '' }, '— team —'), doc.teams.map(function (t) { return h('option', { value: t.id, selected: t.id === m.team ? '' : null }, t.name); })), act = h('input', { type: 'checkbox', checked: m.active !== false ? '' : null }), lockd = h('input', { type: 'checkbox', checked: m.lock ? '' : null });
+  body.appendChild(h('div', { class: 'grid2' }, fld('First name', first), fld('Last name', last))); body.appendChild(h('div', { class: 'grid3' }, fld('Code (3 letters)', code), fld('Number', num), fld('Country', nat))); body.appendChild(fld('Team', team)); body.appendChild(h('label', { class: 'row', style: 'min-height:40px' }, act, h('span', { text: 'On the grid this season' }))); body.appendChild(h('label', { class: 'row', style: 'min-height:40px' }, lockd, h('span', { text: 'Lock: automatic updates leave this driver alone' })));
+  body.appendChild(h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn pri', onclick: function () { guard(saveSeason(y, function (dc) { var rec = { id: m.id || slug(first.value + '-' + last.value), first: first.value.trim(), last: last.value.trim(), code: code.value.toUpperCase(), number: num.value === '' ? null : +num.value, nat: nat.value, team: team.value, active: act.checked }; var edited = d && (rec.active !== (d.active !== false) || rec.team !== d.team || rec.number !== (d.number == null ? null : d.number)), untouched = lockd.checked === !!m.lock; if (lockd.checked || (edited && untouched)) rec.lock = true; var i = dc.drivers.findIndex(function (x) { return x.id === rec.id; }); if (i >= 0) dc.drivers[i] = rec; else dc.drivers.push(rec); }, (d ? 'Edit driver ' : 'Add driver ') + code.value.toUpperCase())).then(function () { bg._close(); render(); }, function () { }); } }, 'Save')));
   var bg = sheet(d ? 'Edit driver' : 'Add driver', body);
 }
 function allTZ() { try { return Intl.supportedValuesOf('timeZone'); } catch (e) { return ['UTC', 'Europe/London', 'Europe/Brussels', 'America/New_York', 'Asia/Tokyo', 'Australia/Melbourne', 'Asia/Dubai']; } }
@@ -171,25 +166,12 @@ function testDetails(y, i) {
 }
 var CFG_TESTW = 0.2;
 function weatherAdmin(y, doc) {
-  var d = h('div'); d.appendChild(h('div', { class: 'small muted', style: 'margin-bottom:8px', text: 'The page cannot call a weather service, so you type the forecast in here by hand. Pick the race, then fill in °C and Rain % per session in the rows below. The prediction model uses the Rain % of Qualifying and Race (temperature is only shown). Without it, it uses a climate estimate for the circuit.' }));
+  var d = h('div'); d.appendChild(h('div', { class: 'small muted', style: 'margin-bottom:8px', text: 'The automatic update fills in weather from Open-Meteo. To correct it by hand, pick the race and fill in °C and Rain % per session; the next update overwrites your numbers. The prediction model uses the Rain % of Qualifying and Race (temperature is only shown). Without it, it uses a climate estimate for the circuit.' }));
   var next = (doc.cal || []).slice().sort(function (a, b) { return a.n - b.n; }); if (!next.length) return d.appendChild(h('div', { class: 'muted', text: 'Add races first.' })), d;
   var sel = h('select', null, next.map(function (r) { return h('option', { value: r.n }, r.n + '. ' + r.name); })), src = h('input', { value: 'manual entry', placeholder: 'e.g. BBC Weather, Meteoblue or my own estimate', 'aria-label': 'Where the forecast comes from' }), box = h('div'); d.appendChild(h('div', { class: 'small muted', style: 'margin-bottom:8px', text: 'Source: just say where these numbers come from, for example “BBC Weather” or “own estimate”. It is printed under the weather on the Now tab. Leave “manual entry” if you do not care.' }));
   function draw() { box.innerHTML = ''; var r = next.filter(function (x) { return x.n === +sel.value; })[0], keys = Object.keys(r.sessions || {}).sort(function (a, b) { return r.sessions[a] < r.sessions[b] ? -1 : 1; }), cur = DB.weather[y + '_' + pad(r.n)], ins = {}; if (!keys.some(function (k) { return r.sessions[k].length > 10; })) box.appendChild(h('div', { class: 'msg', text: 'This race has no session start times yet. Add them under Races (edit the race) first; the weather rows appear per session once a time is set.' })); keys.sort(function (a, b) { return (a === 'q' || a === 'r' ? 0 : 1) - (b === 'q' || b === 'r' ? 0 : 1) || (r.sessions[a] < r.sessions[b] ? -1 : 1); }); keys.forEach(function (k) { if (r.sessions[k].length <= 10) return; var hr = cur && cur.hours && cur.hours.filter(function (x) { return x.k === k; })[0]; var t = h('input', { type: 'number', value: hr ? hr.temp : '' }), p = h('input', { type: 'number', min: 0, max: 100, value: hr ? hr.pp : '' }); ins[k] = [t, p]; box.appendChild(h('div', { class: 'grid3', style: 'align-items:end' }, h('b', { text: SESS[k] + (k === 'q' || k === 'r' ? ' · used by the model' : '') }), fld('°C', t), fld('Rain %', p))); }); box.appendChild(h('button', { class: 'btn pri', onclick: function () { var hours = []; keys.forEach(function (k) { if (!ins[k]) return; var tv = ins[k][0].value, pv = ins[k][1].value; if (tv === '' && pv === '') return; hours.push({ k: k, t: r.sessions[k], temp: tv === '' ? null : +tv, pp: pv === '' ? null : +pv }); }); guard(writeDoc('w/' + y + '_' + pad(r.n), { at: NOW(), source: src.value, hours: hours }, 'Weather snapshot, round ' + r.n)); } }, 'Save forecast')); }
   sel.onchange = draw; d.appendChild(fld('Race', sel)); d.appendChild(fld('Source', src)); d.appendChild(box); draw(); return d;
 }
-function logAdmin() {
-  var d = h('div'); if (!DB.logs.length) d.appendChild(h('div', { class: 'muted', text: 'No changes yet.' }));
-  DB.logs.forEach(function (e, i) { d.appendChild(h('div', { class: 'row', style: 'min-height:46px;border-bottom:1px solid var(--line)' }, h('span', { class: 'grow' }, h('div', { text: e.what }), h('div', { class: 'small muted', text: fmtDT(e.t, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' · ' + e.path })), h('button', { class: 'btn sm', onclick: function () { guard(undoLog(e)).then(function () { toast('Undone'); }, function () { }); } }, 'Undo'))); }); return d;
-}
-function backupAdmin() {
-  var d = h('div'), ta = h('textarea', { rows: 6, style: 'width:100%;min-height:120px;font:12px monospace;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px', placeholder: 'Paste a Pit Wall backup here to import' });
-  function snapshot() { var docs = {}; Object.keys(DB.seasons).forEach(function (k) { docs['s/' + k] = DB.seasons[k]; }); Object.keys(DB.races).forEach(function (k) { docs['r/' + k] = DB.races[k]; }); Object.keys(DB.weather).forEach(function (k) { docs['w/' + k] = DB.weather[k]; }); return JSON.stringify({ app: 'pitwall', format: 1, exported: new Date().toISOString(), docs: docs }); }
-  d.appendChild(h('div', { class: 'row', style: 'flex-wrap:wrap' }, h('button', { class: 'btn', onclick: async function () { var json = snapshot(); try { var dl = await window.claude.use('downloads'); if (!dl) throw 0; await dl.save({ filename: 'pitwall-backup-' + new Date().toISOString().slice(0, 10) + '.json', data: json }); } catch (e) { ta.value = json; try { await navigator.clipboard.writeText(json); toast('Backup copied and shown below'); } catch (e2) { toast('Backup shown below: copy it from the box'); } } } }, 'Export JSON')));
-  var file = h('input', { type: 'file', accept: '.json,application/json', onchange: function () { var f = file.files[0]; if (f) f.text().then(function (t) { ta.value = t; }); } }); d.appendChild(fld('Import from a file', file)); d.appendChild(ta);
-  d.appendChild(h('button', { class: 'btn pri', style: 'margin-top:8px', onclick: async function () { var o; try { o = JSON.parse(ta.value); } catch (e) { toast('That is not valid JSON.'); return; } if (!o || o.app !== 'pitwall' || !o.docs) { toast('This is not a Pit Wall backup.'); return; } var paths = Object.keys(o.docs).filter(function (p) { return /^(s|r|w)\/[\w.-]+$/.test(p) && (p[0] !== 's' && p[0] !== 'r' || +p.split('/')[1].slice(0, 4) >= FIRST_EDITABLE); }); var errs = []; paths.forEach(function (p) { if (p[0] === 's') validateSeason(o.docs[p]).filter(function (x) { return x.l === 'error'; }).forEach(function (x) { errs.push(p + ': ' + x.m); }); }); if (errs.length && !confirm2()) return; sheet('Import ' + paths.length + ' documents?', h('div', null, h('div', { class: 'muted', text: 'This replaces the current copy of each document. Every one is logged and can be undone.' }), errs.length ? h('div', { class: 'small', style: 'color:var(--warn);margin:8px 0', text: errs.length + ' validation warnings, e.g. ' + errs[0] }) : null, h('button', { class: 'btn pri', style: 'margin-top:10px', onclick: async function () { try { for (var i = 0; i < paths.length; i++) await writeDoc(paths[i], o.docs[paths[i]], 'Import ' + paths[i]); toast('Imported ' + paths.length + ' documents'); $('#layer').innerHTML = ''; } catch (e) { toast('Import stopped: ' + e.message); } } }, 'Import'))); } }, 'Import'));
-  function confirm2() { return true; } return d;
-}
-window.saveSessionOrder = async function (season, race, kind, order) { var roster = rosterForRace(season, race), rows = serialize(kind, order.map(function (id) { return { id: id, status: 'FIN' }; }), roster, race); return saveResult(season, race, kind, rows, null, null); };
 async function saveResult(season, race, kind, rows, fl, short, pole) {
   var key = race.key, cur = JSON.parse(JSON.stringify(DB.races[key] || { y: season.y, n: race.n, res: {} })); cur.res = cur.res || {}; if (rows.length) cur.res[kind] = rows; else delete cur.res[kind]; if (kind === 'r') cur.fl = fl || null; if (short != null) cur.short = short; if (pole) cur.pole = pole; cur.upd = NOW();
   await writeDoc('r/' + key, cur, 'Round ' + race.n + ' ' + SESS[kind] + (rows.length ? ' result' : ' cleared'));
@@ -214,18 +196,16 @@ function openGridEditor(season, race, kind) {
   var ex = race.res[kind], st = { items: ex && ex.length ? ex.slice().sort(function (a, b) { return a[0] - b[0]; }).map(function (x) { return { id: x[1], pit: !!x[4], note: x[7] || '' }; }) : fromQ(), pole: race.pole || 'L' };
   var dr = jparse(LS.get(draftKey), null), restored = false; if (dr && dr.items && dr.items.length && JSON.stringify(dr) !== JSON.stringify(st)) { st = dr; restored = true; }
   var root = h('div', { class: 'full' }), body = h('div', { class: 'wrap', style: 'padding-top:12px' }); root.appendChild(body); layer(root); EDIT.open = true;
-  var drag = null, ghost = null, pend = null, suppressUntil = 0;
   function draft() { LS.set(draftKey, JSON.stringify(st)); }
   function close() { EDIT.open = false; document.removeEventListener('keydown', keyh); $('#layer').innerHTML = ''; render(); }
-  var keyh = function (e) { if (e.key === 'Escape') { if (drag) cancelDrag(); else if (!$('#layer .sheet-bg')) close(); } }; document.addEventListener('keydown', keyh);
-  root.addEventListener('click', function (e) { if (performance.now() < suppressUntil) { e.stopPropagation(); e.preventDefault(); } }, true);
+  var keyh = function (e) { if (e.key === 'Escape' && !$('#layer .sheet-bg')) close(); }; document.addEventListener('keydown', keyh);
   function ordered() { return st.items.filter(function (x) { return !x.pit; }).concat(st.items.filter(function (x) { return x.pit; })); }
   function idxOf(it) { return st.items.indexOf(it); }
   function moveBy(it, d) { var o = ordered(), i = o.indexOf(it), j = i + d; if (j < 0 || j >= o.length || o[j].pit !== it.pit) return; o.splice(i, 1); o.splice(j, 0, it); st.items = o; draft(); draw(); }
   function box(it, slot) {
     var di = driverInfo(it.id), t = (roster.filter(function (r) { return r.id === it.id; })[0] || {}).team, q = qpos[it.id], gridPos = it.pit ? null : st.items.filter(function (x) { return !x.pit; }).indexOf(it) + 1, delta = q != null && gridPos ? q - gridPos : null;
-    var b = h('div', { class: 'gbox' + (it.pit ? ' pit' : ''), 'data-gi': String(st.items.indexOf(it)) });
-    b.appendChild(h('div', { class: 'gh', 'data-gh': String(st.items.indexOf(it)), title: 'Drag to move', 'aria-label': (it.pit ? 'Pit lane' : 'Grid position ' + gridPos) + ', drag to move' }, h('b', { text: it.pit ? 'PIT' : 'P' + gridPos }), teamBar(t || ''), h('span', { class: 'code', text: di.code })));
+    var b = h('div', { class: 'gbox' + (it.pit ? ' pit' : '') });
+    b.appendChild(h('div', { class: 'gh', 'aria-label': it.pit ? 'Pit lane' : 'Grid position ' + gridPos }, h('b', { text: it.pit ? 'PIT' : 'P' + gridPos }), teamBar(t || ''), h('span', { class: 'code', text: di.code })));
     b.appendChild(h('div', { class: 'gname', text: di.last }));
     b.appendChild(h('div', { class: 'gdata small' }, q != null ? h('span', { class: 'muted', text: 'Quali P' + q }) : h('span', { class: 'muted', text: 'No quali' }), delta ? h('span', { style: 'color:' + (delta > 0 ? 'var(--good, #2fbf71)' : '#e5484d') + ';font-weight:600', text: (delta > 0 ? '▲' : '▼') + Math.abs(delta) }) : null));
     b.appendChild(h('input', { class: 'gnote', placeholder: 'Penalty / note', 'aria-label': 'Note for ' + di.last + ', for example a 3-place penalty', value: it.note || '', onchange: function (e) { it.note = e.target.value.trim(); draft(); } }));
@@ -245,34 +225,15 @@ function openGridEditor(season, race, kind) {
     if (!gridItems.length) wrap.appendChild(h('div', { class: 'muted', style: 'padding:14px', text: 'No drivers on the grid yet. Add them from the list below.' }));
     wrap.appendChild(h('div', { class: 'gcols' }, st.pole === 'L' ? poleC : otherC, st.pole === 'L' ? otherC : poleC));
     if (pitItems.length) { var pr = h('div', { class: 'pitrow' }, h('div', { class: 'small muted', text: 'Pit lane' })); var pw = h('div', { class: 'gcols' }); pitItems.forEach(function (it, i) { pw.appendChild(box(it, i)); }); pr.appendChild(pw); wrap.appendChild(pr); }
-    body.appendChild(wrap); gridEl = wrap;
+    body.appendChild(wrap);
     var rest = roster.filter(function (r) { return !st.items.some(function (x) { return x.id === r.id; }); }), pool = h('div', { class: 'card pool', style: 'padding:10px;margin-top:10px' }, h('h2', { text: 'Not on the grid' }));
-    if (!rest.length) pool.appendChild(h('div', { class: 'muted small', text: 'Everyone is on the grid.' })); var pg = h('div', { class: 'pick' }); rest.forEach(function (r) { var di = driverInfo(r.id); pg.appendChild(h('button', { 'data-pp': r.id, onclick: function () { st.items.push({ id: r.id, pit: false, note: '' }); draft(); draw(); } }, teamBar(r.team), h('b', { text: di.code }), h('span', { class: 'muted small', text: di.last }))); }); pool.appendChild(pg); body.appendChild(pool);
-    body.appendChild(h('div', { class: 'small muted', style: 'margin-top:10px', text: 'Drag a box by its top row, or drag a driver from the list into the grid, or use the arrows. Drafts save automatically on this device. Esc cancels a drag.' })); root.scrollTop = scroll;
+    if (!rest.length) pool.appendChild(h('div', { class: 'muted small', text: 'Everyone is on the grid.' })); var pg = h('div', { class: 'pick' }); rest.forEach(function (r) { var di = driverInfo(r.id); pg.appendChild(h('button', { onclick: function () { st.items.push({ id: r.id, pit: false, note: '' }); draft(); draw(); } }, teamBar(r.team), h('b', { text: di.code }), h('span', { class: 'muted small', text: di.last }))); }); pool.appendChild(pg); body.appendChild(pool);
+    body.appendChild(h('div', { class: 'small muted', style: 'margin-top:10px', text: 'Use the arrows to move a driver. Drafts save automatically on this device.' })); root.scrollTop = scroll;
   }
-  var gridEl = null;
   async function save() {
     var o = ordered(), n = 0, rows = o.map(function (it) { var team = (roster.filter(function (r) { return r.id === it.id; })[0] || {}); n++; return [n, it.id, team.team || '', qpos[it.id] != null ? qpos[it.id] : null, it.pit ? 1 : null, null, null, it.note || null, team.num]; });
     try { await guard(saveResult(season, race, kind, rows, null, null, st.pole)); LS.del(draftKey); close(); } catch (e) { }
   }
-  function cancelDrag() { if (ghost) ghost.remove(); ghost = null; drag = null; draw(); }
-  body.addEventListener('pointerdown', function (e) { if (e.button > 0) return; var hd = e.target.closest('[data-gh]'), pp = e.target.closest('[data-pp]'); if (!hd && !pp) return; pend = { x: e.clientX, y: e.clientY, from: hd ? +hd.getAttribute('data-gh') : -1, id: pp ? pp.getAttribute('data-pp') : null, el: hd ? hd.closest('.gbox') : pp, type: e.pointerType, timer: null }; if (pp && e.pointerType === 'touch') pend.timer = setTimeout(function () { if (pend) begin(pend.x, pend.y); }, 350); });
-  function begin(x, y) { if (!pend) return; clearTimeout(pend.timer); drag = pend; pend = null; var r = drag.el.getBoundingClientRect(); ghost = drag.el.cloneNode(true); ghost.classList.add('ghost-row', 'gghost'); ghost.style.width = Math.min(r.width, 170) + 'px'; ghost.style.left = (x - 40) + 'px'; ghost.style.top = (y - 20) + 'px'; document.body.appendChild(ghost); drag.el.classList.add('drag'); if (navigator.vibrate) try { navigator.vibrate(8); } catch (e) { } }
-  function overBox(x, y) { if (ghost) ghost.style.display = 'none'; var el = document.elementFromPoint(x, y); if (ghost) ghost.style.display = ''; var b = el && el.closest && el.closest('[data-gi]'); return b ? +b.getAttribute('data-gi') : null; }
-  function onMove(e) {
-    if (!EDIT.open) { document.removeEventListener('pointermove', onMove); return; }
-    if (pend) { var dist = Math.hypot(e.clientX - pend.x, e.clientY - pend.y); if (pend.type === 'touch' && pend.from < 0) { if (dist > 10) { clearTimeout(pend.timer); pend = null; } } else if (dist > 6) begin(e.clientX, e.clientY); }
-    if (!drag) return; e.preventDefault(); ghost.style.left = (e.clientX - 40) + 'px'; ghost.style.top = (e.clientY - 20) + 'px';
-    gridEl.querySelectorAll('.gbox').forEach(function (b) { b.classList.remove('gtarget'); }); var t = overBox(e.clientX, e.clientY); if (t != null && t !== drag.from) { var tb = gridEl.querySelector('[data-gi="' + t + '"]'); if (tb) tb.classList.add('gtarget'); }
-    if (e.clientY < 70) root.scrollBy(0, -14); else if (e.clientY > innerHeight - 70) root.scrollBy(0, 14);
-  }
-  function onUp(e) {
-    if (pend) { clearTimeout(pend.timer); pend = null; } if (!drag) return; var d = drag, t = overBox(e.clientX, e.clientY); drag = null; ghost.remove(); ghost = null; suppressUntil = performance.now() + 450;
-    if (d.from < 0) { if (!st.items.some(function (x) { return x.id === d.id; })) { var o2 = ordered(), ni = { id: d.id, pit: false, note: '' }, gr = gridEl.getBoundingClientRect(); if (t != null) { var tg2 = st.items[t]; ni.pit = tg2.pit; o2.splice(o2.indexOf(tg2), 0, ni); } else if (e.clientX >= gr.left && e.clientX <= gr.right && e.clientY >= gr.top && e.clientY <= gr.bottom) o2.splice(o2.filter(function (x) { return !x.pit; }).length, 0, ni); else ni = null; if (ni) { st.items = o2; draft(); } } } else if (t != null && t !== d.from) { var o = ordered(), it = st.items[d.from], tg = st.items[t]; var pf = o.indexOf(it), pt = o.indexOf(tg); o.splice(pf, 1); it.pit = tg.pit; o.splice(pt, 0, it); st.items = o; draft(); }
-    draw();
-  }
-  document.addEventListener('pointermove', onMove, { passive: false }); document.addEventListener('pointerup', onUp); document.addEventListener('pointercancel', function () { if (drag) cancelDrag(); });
-  document.addEventListener('touchmove', function (e) { if (drag && e.cancelable) e.preventDefault(); }, { passive: false });
   draw();
 }
 function openEditor(season, race, kind) {
@@ -280,19 +241,18 @@ function openEditor(season, race, kind) {
   var roster = rosterForRace(season, race), ids = roster.map(function (r) { return r.id; }), isTest = kind === 'test', draftKey = 'pw.draft.' + season.y + '.' + race.key + '.' + kind;
   var existing = isTest ? ((DB.seasons[season.y].testing[race.testIndex] || {}).rows || []).map(function (x) { return [1, x.driver, '', x.lap, x.laps]; }) : race.res[kind], st = { items: itemsFrom(existing, kind), fl: race.fl || null };
   var dr = jparse(LS.get(draftKey), null); var restored = false; if (dr && dr.items && dr.items.length && JSON.stringify(dr.items) !== JSON.stringify(st.items)) { st = dr; restored = true; }
-  var root = h('div', { class: 'full' }), body = h('div', { class: 'wrap', style: 'padding-top:12px' }); root.appendChild(body); layer(root); EDIT.open = true; var suppressUntil = 0, drag = null;
+  var root = h('div', { class: 'full' }), body = h('div', { class: 'wrap', style: 'padding-top:12px' }); root.appendChild(body); layer(root); EDIT.open = true;
   var showLap = kind === 'q' || kind === 'sq' || kind === 'fp1' || kind === 'fp2' || kind === 'fp3' || isTest, showStatus = kind === 'r' || kind === 'sp', showFL = kind === 'r', showLaps = isTest || kind.indexOf('fp') === 0;
   function draft() { LS.set(draftKey, JSON.stringify(st)); }
   function close() { EDIT.open = false; $('#layer').innerHTML = ''; render(); }
-  root.addEventListener('click', function (e) { if (performance.now() < suppressUntil) { e.stopPropagation(); e.preventDefault(); } }, true);
-  var keyh = function (e) { if (e.key === 'Escape') { if (drag) { cancelDrag(); } else if (!$('#layer .sheet-bg')) { document.removeEventListener('keydown', keyh); close(); } } }; document.addEventListener('keydown', keyh);
-  function move(i, d) { var j = i + d; if (j < 0 || j >= st.items.length) return; var t = st.items[i]; st.items[i] = st.items[j]; st.items[j] = t; draft(); draw(i + d); }
+  var keyh = function (e) { if (e.key === 'Escape' && !$('#layer .sheet-bg')) { document.removeEventListener('keydown', keyh); close(); } }; document.addEventListener('keydown', keyh);
+  function move(i, d) { var j = i + d; if (j < 0 || j >= st.items.length) return; var t = st.items[i]; st.items[i] = st.items[j]; st.items[j] = t; draft(); draw(); }
   function rem(i) { st.items.splice(i, 1); draft(); draw(); }
-  function addId(id, at) { if (st.items.some(function (x) { return x.id === id; })) return; var it = { id: id, status: 'FIN', lap: '', laps: '', grid: '' }; if (at == null) st.items.push(it); else st.items.splice(at, 0, it); draft(); }
-  var listEl, poolEl; function qPosOf(id) { var rows = kind === 'sp' ? race.res.sq : race.res.q, f = (rows || []).filter(function (x) { return x[1] === id; })[0]; return f && typeof f[0] === 'number' ? f[0] : null; }
+  function addId(id) { if (st.items.some(function (x) { return x.id === id; })) return; st.items.push({ id: id, status: 'FIN', lap: '', laps: '', grid: '' }); draft(); }
+  var listEl; function qPosOf(id) { var rows = kind === 'sp' ? race.res.sq : race.res.q, f = (rows || []).filter(function (x) { return x[1] === id; })[0]; return f && typeof f[0] === 'number' ? f[0] : null; }
   function rowEl(it, i) {
     var di = driverInfo(it.id), t = (roster.filter(function (r) { return r.id === it.id; })[0] || {}).team, fin = it.status === 'FIN', posn = fin ? st.items.slice(0, i).filter(function (x) { return x.status === 'FIN'; }).length + 1 : posLabel(it.status);
-    var row = h('div', { class: 'erow', 'data-i': i }, h('div', { class: 'h', 'data-h': i, title: 'Drag to reorder', 'aria-label': 'Position ' + posn + ', drag to reorder', text: String(posn) }), teamBar(t || ''), h('span', { class: 'code', style: 'width:42px', text: di.code }));
+    var row = h('div', { class: 'erow' }, h('div', { class: 'h', 'aria-label': 'Position ' + posn, text: String(posn) }), teamBar(t || ''), h('span', { class: 'code', style: 'width:42px', text: di.code }));
     row.appendChild(h('span', { class: 'grow small muted', text: di.last }));
     if (showStatus) row.appendChild(h('select', { 'aria-label': 'Status', style: 'min-height:40px;border-radius:8px;border:1px solid var(--line);background:var(--panel2)', onchange: function (e) { it.status = e.target.value; draft(); draw(); } }, ['FIN', 'DNF', 'DNS', 'DSQ'].map(function (s) { return h('option', { value: s, selected: s === it.status ? '' : null }, s); })));
     if (showFL && fin) row.appendChild(h('button', { class: 'btn sm', 'aria-pressed': st.fl === it.id ? 'true' : 'false', title: 'Fastest lap', style: st.fl === it.id ? 'background:#8a2be2;color:#fff' : '', onclick: function () { st.fl = st.fl === it.id ? null : it.id; draft(); draw(); } }, 'FL'));
@@ -301,47 +261,20 @@ function openEditor(season, race, kind) {
     row.appendChild(h('button', { class: 'btn sm kb', 'aria-label': 'Move up', disabled: i === 0, onclick: function () { move(i, -1); } }, '↑')); row.appendChild(h('button', { class: 'btn sm kb', 'aria-label': 'Move down', disabled: i === st.items.length - 1, onclick: function () { move(i, 1); } }, '↓')); row.appendChild(h('button', { class: 'btn sm kb', 'aria-label': 'Remove', onclick: function () { rem(i); } }, '✕'));
     return row;
   }
-  function draw(focusIdx) {
+  function draw() {
     var scroll = root.scrollTop; body.innerHTML = '';
     body.appendChild(h('div', { class: 'top' }, h('button', { class: 'btn', onclick: function () { document.removeEventListener('keydown', keyh); close(); } }, icon('back'), 'Back'), h('h1', { style: 'font-size:20px', text: (isTest ? race.name : race.name + ' · ' + SESS[kind]) }), h('button', { class: 'btn pri', onclick: save }, 'Save')));
     if (restored) body.appendChild(h('div', { class: 'msg', text: 'Restored your unsaved draft.' })); body.appendChild(h('div', { class: 'row', style: 'flex-wrap:wrap;margin-bottom:10px;gap:6px' }, kind === 'r' && race.res.q && race.res.q.length ? h('button', { class: 'btn sm', onclick: function () { st.items = itemsFrom(race.res.q.filter(function (x) { return typeof x[0] === 'number'; }), 'q').map(function (x) { return { id: x.id, status: 'FIN', lap: '', laps: '', grid: '' }; }); draft(); draw(); } }, 'Start from qualifying') : null, !isTest ? h('button', { class: 'btn sm', onclick: fromForecast }, 'Start from the forecast') : null, h('button', { class: 'btn sm', onclick: function () { st.items = []; draft(); draw(); } }, 'Clear')));
     if (showLap) body.appendChild(h('div', { class: 'small muted', style: 'margin-bottom:8px', text: 'Lap time format: minutes:seconds.thousandths, for example 1:23.456 (use 59.874 for under a minute). Optional. The order below is what counts; lap times never re-sort it.' + (kind === 'q' || kind === 'sq' ? ' Grid penalties go in the Starting grid screen.' : '') }));
-    var ed = h('div', { class: 'ed' }); listEl = h('div', { class: 'card', style: 'padding:6px' }, h('h2', { style: 'padding:6px 8px 0', text: 'Classification · drag the number, or use the buttons' })); if (!st.items.length) listEl.appendChild(h('div', { class: 'muted', style: 'padding:14px', text: 'Drag drivers in from the list, or tap a driver to add them.' })); st.items.forEach(function (it, i) { listEl.appendChild(rowEl(it, i)); });
-    poolEl = h('div', { class: 'card pool', style: 'padding:10px' }, h('h2', { text: 'Drivers' })); var rest = roster.filter(function (r) { return !st.items.some(function (x) { return x.id === r.id; }); }); if (!rest.length) poolEl.appendChild(h('div', { class: 'muted small', text: 'Everyone is in the list. Drag a row here to take it out.' })); var pg = h('div', { class: 'pick' }); rest.forEach(function (r) { var di = driverInfo(r.id); pg.appendChild(h('button', { 'data-p': r.id, onclick: function () { addId(r.id); draw(); } }, teamBar(r.team), h('b', { text: di.code }), h('span', { class: 'muted small', text: di.last }))); }); poolEl.appendChild(pg); poolEl.appendChild(h('button', { class: 'btn sm', style: 'margin-top:8px', disabled: !rest.length, onclick: function () { rest.forEach(function (r) { addId(r.id); }); draw(); } }, 'Add all remaining'));
-    ed.appendChild(listEl); ed.appendChild(poolEl); body.appendChild(ed); body.appendChild(h('div', { class: 'small muted', style: 'margin-top:10px', text: 'Drafts save automatically on this device. Esc cancels a drag.' })); root.scrollTop = scroll; if (focusIdx != null) { var b = listEl.querySelectorAll('.erow')[focusIdx]; if (b) { var kb = b.querySelectorAll('.kb'); } }
+    var ed = h('div', { class: 'ed' }); listEl = h('div', { class: 'card', style: 'padding:6px' }, h('h2', { style: 'padding:6px 8px 0', text: 'Classification' })); if (!st.items.length) listEl.appendChild(h('div', { class: 'muted', style: 'padding:14px', text: 'Tap a driver to add them.' })); st.items.forEach(function (it, i) { listEl.appendChild(rowEl(it, i)); });
+    var poolEl = h('div', { class: 'card pool', style: 'padding:10px' }, h('h2', { text: 'Drivers' })); var rest = roster.filter(function (r) { return !st.items.some(function (x) { return x.id === r.id; }); }); if (!rest.length) poolEl.appendChild(h('div', { class: 'muted small', text: 'Everyone is in the list.' })); var pg = h('div', { class: 'pick' }); rest.forEach(function (r) { var di = driverInfo(r.id); pg.appendChild(h('button', { onclick: function () { addId(r.id); draw(); } }, teamBar(r.team), h('b', { text: di.code }), h('span', { class: 'muted small', text: di.last }))); }); poolEl.appendChild(pg); poolEl.appendChild(h('button', { class: 'btn sm', style: 'margin-top:8px', disabled: !rest.length, onclick: function () { rest.forEach(function (r) { addId(r.id); }); draw(); } }, 'Add all remaining'));
+    ed.appendChild(listEl); ed.appendChild(poolEl); body.appendChild(ed); body.appendChild(h('div', { class: 'small muted', style: 'margin-top:10px', text: 'Drafts save automatically on this device.' })); root.scrollTop = scroll;
   }
   async function fromForecast() { try { toast('Running the forecast…'); await ensureForecast(season, race); var t0 = Date.now(); while ((!FC.cur || !FC.cur.res) && Date.now() - t0 < 15000) await new Promise(function (r) { setTimeout(r, 150); }); var res = FC.cur && FC.cur.res; if (!res) throw new Error('no forecast'); var ord = res.drivers.slice().sort(function (a, b) { return a.ePos - b.ePos; }); st.items = ord.filter(function (d) { return ids.indexOf(d.id) >= 0; }).map(function (d) { return { id: d.id, status: 'FIN', lap: '', laps: '' }; }); draft(); draw(); } catch (e) { toast('The forecast is not ready yet.'); } }
   async function save() {
-    if (!st.items.length && !confirmClear()) return; var rows = serialize(kind, st.items, roster, race);
+    var rows = serialize(kind, st.items, roster, race);
     try { if (isTest) { await guard(saveSeason(season.y, function (dc) { dc.testing[race.testIndex].rows = st.items.map(function (x) { return { driver: x.id, lap: parseLap(x.lap), laps: x.laps ? +x.laps : null }; }); }, race.name + ' saved')); } else await guard(saveResult(season, race, kind, rows, st.fl, null)); LS.del(draftKey); document.removeEventListener('keydown', keyh); close(); } catch (e) { }
   }
-  function confirmClear() { return true; }
-  /* pointer-based drag and drop: mouse drags at once; touch starts on the position number or after a long press */
-  var ghost = null, pending = null;
-  function cancelDrag() { markDrop(null); if (ghost) ghost.remove(); ghost = null; if (drag) { drag = null; draw(); } document.querySelectorAll('.droptarget').forEach(function (e) { e.classList.remove('droptarget'); }); }
-  body.addEventListener('pointerdown', function (e) {
-    if (e.button > 0) return; var hnd = e.target.closest('[data-h]'), pi = e.target.closest('[data-p]'); if (!hnd && !pi) return;
-    pending = { x: e.clientX, y: e.clientY, from: hnd ? 'list' : 'pool', idx: hnd ? +hnd.getAttribute('data-h') : -1, id: hnd ? st.items[+hnd.getAttribute('data-h')].id : pi.getAttribute('data-p'), el: hnd ? hnd.closest('.erow') : pi, type: e.pointerType, timer: null, pid: e.pointerId };
-    if (pi && e.pointerType === 'touch') pending.timer = setTimeout(function () { if (pending) startDrag(pending.x, pending.y); }, 350);
-  });
-  function startDrag(x, y) { if (!pending) return; clearTimeout(pending.timer); drag = pending; pending = null; var el = drag.el, r = el.getBoundingClientRect(); ghost = el.cloneNode(true); ghost.classList.add('ghost-row'); ghost.style.width = Math.min(r.width, 420) + 'px'; ghost.style.left = (x - 30) + 'px'; ghost.style.top = (y - 20) + 'px'; document.body.appendChild(ghost); el.classList.add('drag'); if (navigator.vibrate) try { navigator.vibrate(8); } catch (e) { } }
-  function markDrop(idx) { listEl.querySelectorAll('.erow').forEach(function (r) { r.classList.remove('drop-before', 'drop-after'); }); if (idx == null) { if (ghost) ghost.setAttribute('data-pos', drag && drag.from === 'list' ? 'Remove' : ''); return; } var rows = listEl.querySelectorAll('.erow'); if (rows.length) { if (idx < rows.length) rows[idx].classList.add('drop-before'); else rows[rows.length - 1].classList.add('drop-after'); } var n = idx + 1; if (drag && drag.from === 'list' && idx > drag.idx) n--; if (ghost) ghost.setAttribute('data-pos', 'Drop at P' + n); }
-  function dropIndex(y) { var rows = listEl.querySelectorAll('.erow'), idx = rows.length; for (var i = 0; i < rows.length; i++) { var r = rows[i].getBoundingClientRect(); if (y < r.top + r.height / 2) { idx = i; break; } } return idx; }
-  document.addEventListener('pointermove', onMove, { passive: false });
-  function onMove(e) {
-    if (!EDIT.open) { document.removeEventListener('pointermove', onMove); return; }
-    if (pending) { var dx = e.clientX - pending.x, dy = e.clientY - pending.y, dist = Math.hypot(dx, dy); if (pending.type === 'mouse' && dist > 4) startDrag(e.clientX, e.clientY); else if (pending.type !== 'mouse' && pending.from === 'list' && dist > 6) startDrag(e.clientX, e.clientY); else if (pending.type === 'touch' && pending.from === 'pool' && dist > 10) { clearTimeout(pending.timer); pending = null; } }
-    if (!drag) return; e.preventDefault(); ghost.style.left = (e.clientX - 30) + 'px'; ghost.style.top = (e.clientY - 20) + 'px';
-    var pr = poolEl.getBoundingClientRect(), over = e.clientY >= pr.top && e.clientY <= pr.bottom && e.clientX >= pr.left && e.clientX <= pr.right; poolEl.classList.toggle('droptarget', over && drag.from === 'list'); listEl.classList.toggle('droptarget', !over); markDrop(over ? null : dropIndex(e.clientY));
-    if (e.clientY < 70) root.scrollBy(0, -14); else if (e.clientY > innerHeight - 70) root.scrollBy(0, 14);
-  }
-  function onUp(e) {
-    if (pending) { clearTimeout(pending.timer); pending = null; } if (!drag) return; var d = drag; drag = null; ghost.remove(); ghost = null; suppressUntil = performance.now() + 450;
-    var pr = poolEl.getBoundingClientRect(), over = e.clientY >= pr.top && e.clientY <= pr.bottom && e.clientX >= pr.left && e.clientX <= pr.right;
-    if (over) { if (d.from === 'list') st.items.splice(d.idx, 1); } else { var idx = dropIndex(e.clientY); if (d.from === 'list') { var it = st.items.splice(d.idx, 1)[0]; if (idx > d.idx) idx--; st.items.splice(idx, 0, it); } else addId(d.id, idx); }
-    draft(); draw();
-  }
-  document.addEventListener('touchmove', function (e) { if (drag && e.cancelable) e.preventDefault(); }, { passive: false }); document.addEventListener('pointerup', onUp); document.addEventListener('pointercancel', function () { if (drag) cancelDrag(); });
   draw();
 }
 window.renderAdmin = renderAdmin; window.EDIT = EDIT;

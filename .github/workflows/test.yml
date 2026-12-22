@@ -14,7 +14,7 @@ jobs:
         run: |
           node --check site/sync-core.mjs
           node --check sync/sync.mjs
-          node --check site/supabase-shim.js
+          node --check site/db.js
           node --check site/model.js
           node --check site/params.js
           for f in site/js/*.js; do node --check "$f"; done

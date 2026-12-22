@@ -1,5 +1,5 @@
 'use strict';
-/* ===== Season, Profiles, race and profile pages, year switcher, settings, onboarding, live (manual) ===== */
+/* ===== Season, Profiles, race and profile pages, year switcher, settings, onboarding ===== */
 function setYear(y) { var mx = newestYear(); y = Math.max(1950, Math.min(mx, y)); if (y === S.year) return; ensureYear(y).then(function () { S.year = y; S.exp = {}; render(); }).catch(function () { toast('Could not load ' + y + ' — check your connection.'); }); }
 function yearBar() {
   var y = selYear(), mx = newestYear();
@@ -74,19 +74,26 @@ function renderSeason(v) {
   v.appendChild(topBar('Season')); v.appendChild(yearBar()); var y = selYear(), season = needSeason(v, y); if (!season) return;
   var st = computeStandings(season), dn = dnote(); if (dn && season.editable) v.appendChild(dn);
   if (!st.done && !season.races.some(function (r) { return Object.keys(r.res).length; })) v.appendChild(h('div', { class: 'msg', text: season.races.length ? 'No results yet for ' + y + ': standings start at zero points, in alphabetical order.' : 'This season has no calendar yet.' }));
+  var sec = S.seasonSec || 'table';
+  v.appendChild(h('div', { style: 'display:flex;justify-content:center;margin-bottom:12px' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Season section' }, [['table', 'Standings'], ['cal', 'Calendar'], ['stats', 'Stats']].map(function (o) { return h('button', { 'aria-pressed': sec === o[0], onclick: function () { S.seasonSec = o[0]; render(); window.scrollTo(0, 0); } }, o[1]); }))));
+  if (sec === 'table') {
   var c1 = h('div', { class: 'card tbl' }, h('h2', { text: 'Drivers' })); st.drivers.forEach(function (e) { c1.appendChild(standRow('d', e, season, st)); }); if (!st.drivers.length) c1.appendChild(h('div', { class: 'muted', text: 'No drivers entered.' })); v.appendChild(c1);
   var c2 = h('div', { class: 'card tbl' }, h('h2', { text: 'Constructors' })); if (!season.hasConstructors) c2.appendChild(h('div', { class: 'muted', text: 'There was no constructors’ championship in ' + y + '.' })); else st.teams.forEach(function (e) { c2.appendChild(standRow('t', e, season, st)); }); v.appendChild(c2);
-  var chk = selfCheck(season); v.appendChild(h('div', { class: 'small ' + (chk.ok ? 'muted' : ''), style: 'margin:-6px 0 12px', text: chk.ok ? '✓ Standings equal the sum of the race results' + (chk.dagger ? ' († = official total counts only a driver’s best results: ' + chk.dagger + ' driver' + (chk.dagger > 1 ? 's' : '') + ')' : '') + '.' : '⚠ Standings differ from the race results: ' + chk.bad.slice(0, 3).join('; ') }));
+  var chk = selfCheck(season); if (!chk.ok) v.appendChild(h('div', { class: 'small', style: 'margin:-6px 0 12px', text: '⚠ Standings differ from the race results: ' + chk.bad.slice(0, 3).join('; ') }));
+  else if (chk.dagger) v.appendChild(h('div', { class: 'small muted', style: 'margin:-6px 0 12px', text: '† The official total counts only a driver’s best results.' }));
+  if (st.done && nextRace(season)) v.appendChild(scenariosCard(season, st, 'drivers'));
+  } else if (sec === 'cal') {
   if (season.testing && season.testing.some(function (t) { return t.start; })) v.appendChild(testingCard(season));
   var cal = h('div', { class: 'card tbl' }, h('h2', { text: 'Calendar and results' }), calendarButtons(season)); if (!season.races.length) cal.appendChild(h('div', { class: 'muted', text: 'No races yet.' }));
   season.races.forEach(function (r) { var res = r.res.r && r.res.r.length ? r.res.r : null, t = raceStart(r); cal.appendChild(h('button', { class: 'tr', onclick: function () { S.sub = { t: 'race', y: y, n: r.n }; render(); } }, h('span', { class: 'pos', text: String(r.n) }), h('span', { class: 'flag' }, flagEl(r.ctry)), h('span', { class: 'grow' }, h('div', { style: 'font-weight:600', text: r.name }), h('div', { class: 'small muted', text: (t && r.d ? fmtDay(t) : r.d) + ' · ' + r.circuit.name })), res ? h('span', { class: 'small pod' }, res.slice(0, 3).map(function (x, i) { return h('div', null, h('span', { class: 'muted pn', text: String(i + 1) }), h('span', { class: 'bar', style: 'display:inline-block;width:4px;height:12px;margin-right:4px;background:' + tcol(x[2]) }), h('span', { class: 'code', text: driverInfo(x[1]).code })); })) : h('span', { class: 'small muted', text: t && t > NOW() ? 'Upcoming' : (y === newestYear() ? 'Awaiting results' : '') }))); }); v.appendChild(cal);
+  } else {
   var cc = h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:8px' }, h('h2', { class: 'grow', style: 'margin:0', text: 'Points by round' }), h('div', { class: 'seg', role: 'group', 'aria-label': 'Chart of' }, h('button', { 'aria-pressed': S.chart !== 't', onclick: function () { S.chart = 'd'; render(); } }, 'Drivers'), h('button', { 'aria-pressed': S.chart === 't', disabled: !season.hasConstructors, onclick: function () { S.chart = 't'; render(); } }, 'Teams')))); cc.appendChild(pointsChart(season, S.chart === 't' && season.hasConstructors ? 't' : 'd', st)); v.appendChild(cc);
-  if (st.done && nextRace(season)) v.appendChild(scenariosCard(season, st, 'drivers'));
-  v.appendChild(formCard(season, st)); v.appendChild(altPointsCard(season)); v.appendChild(accuracyCard(season));
+  v.appendChild(formCard(season, st));
   var rec = seasonRecords(season, st), rc = h('div', { class: 'card' }, h('h2', { text: y + ' records' })); if (!rec.length) rc.appendChild(h('div', { class: 'muted', text: 'Records appear once a race has a result.' })); rec.forEach(function (x) { rc.appendChild(h('div', { class: 'row', style: 'min-height:36px;border-bottom:1px solid var(--line)' }, h('span', { class: 'grow muted', text: x[0] }), h('b', { text: x[1] }), h('b', { style: 'width:44px;text-align:right', text: String(x[2]) }))); });
   var D = BAKED.dict && BAKED.dict.D, top = function (f) { return Object.keys(D).map(function (k) { return [k, D[k][6][f]]; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 3).map(function (x) { return D[x[0]][2] + ' ' + x[1]; }).join(' · '); };
   if (D) { rc.appendChild(h('div', { class: 'small muted', style: 'margin-top:10px', text: 'All time through ' + BAKED.last + ' — titles: ' + top('t') + ' | wins: ' + top('w') + ' | poles: ' + top('pl') })); } v.appendChild(rc);
-  v.appendChild(asOfLine(season.editable ? 'page database' : 'F1DB'));
+  }
+  v.appendChild(asOfLine());
 }
 /* ----- race page ----- */
 function resTable(race, key, season) {
@@ -122,7 +129,7 @@ function profileYearBar(s, withCareer) {
     h('button', { class: 'btn', 'aria-label': 'Previous season', disabled: prev == null, onclick: function () { go(prev); } }, icon('back')),
     h('button', { class: 'y', 'aria-label': 'Season ' + y + ', choose a year', 'aria-pressed': career ? 'false' : 'true', style: career ? 'opacity:.6' : '', onclick: function () { openYearPicker(go, y, valid); }, text: String(y) }),
     h('button', { class: 'btn', 'aria-label': 'Next season', disabled: next == null, onclick: function () { go(next); } }, icon('fwd')));
-  if (true) row.appendChild(h('button', { class: 'btn', style: 'margin-left:auto', 'aria-pressed': career ? 'true' : 'false', onclick: function () { S.pview = career ? 's' : 'c'; render(); } }, 'Career'));
+  row.appendChild(h('button', { class: 'btn', style: 'margin-left:auto', 'aria-pressed': career ? 'true' : 'false', onclick: function () { S.pview = career ? 's' : 'c'; render(); } }, 'Career'));
   return row;
 }
 var CAREER = { all: false, loading: false, cache: {} };
@@ -145,13 +152,13 @@ function careerBody(body, id, kind) {
   var tb = h('div', { class: 'card tbl' }, h('h2', { text: 'Season by season' }));
   var hd = h('div', { class: 'tr small muted' }, h('span', { style: 'width:40px', text: 'Year' }), h('span', { style: 'width:30px;text-align:right', text: 'Pos' }), h('span', { class: 'grow', text: kind === 'd' ? 'Team' : 'Drivers' }), h('span', { style: 'width:34px;text-align:right', text: 'Pts' }), h('span', { style: 'width:26px;text-align:right', text: 'W' }), h('span', { style: 'width:26px;text-align:right', text: 'Pod' })); tb.appendChild(hd);
   L.slice().reverse().forEach(function (l) { tb.appendChild(h('button', { class: 'tr', 'aria-label': l.y + ', position ' + l.rank + (l.title ? ', champion' : ''), onclick: function () { S.sub = { t: kind === 'd' ? 'driver' : 'team', id: id, y: l.y }; S.pview = 's'; render(); } }, h('span', { style: 'width:40px;font-weight:700', text: String(l.y) }), h('span', { style: 'width:30px;text-align:right', text: l.rank == null ? '–' : (l.title ? '★ ' : '') + l.rank }), h('span', { class: 'grow' }, kind === 'd' ? [teamBar(l.team), h('span', { text: ' ' + teamInfo(l.team).name })] : h('span', { class: 'small muted', text: l.drv || '' })), h('span', { style: 'width:34px;text-align:right', text: String(Math.round(l.pts * 10) / 10) }), h('span', { style: 'width:26px;text-align:right', text: String(l.wins) }), h('span', { style: 'width:26px;text-align:right', text: String(l.pod) }))); });
-  body.appendChild(tb); body.appendChild(h('div', { class: 'small muted', style: 'margin:0 4px 12px', text: 'Built from the season data in this app, ' + L[0].y + ' to ' + L[L.length - 1].y + '. ★ marks a title; the current season is counted as it stands, not as a title.' + (L.some(function (l) { return l.open; }) ? '' : '') }));
+  body.appendChild(tb); body.appendChild(h('div', { class: 'small muted', style: 'margin:0 4px 12px', text: 'Built from the season data in this app, ' + L[0].y + ' to ' + L[L.length - 1].y + '. ★ marks a title; the current season is counted as it stands, not as a title.' }));
 }
 function driverProfile(body, bar, s) {
   var season = getSeason(s.y), di = driverInfo(s.id), st = season && computeStandings(season), e = st && st.byD[s.id];
   body.appendChild(bar);
   if (!season && !isEditable(s.y)) { ensureYear(s.y).then(queueRender).catch(function () {}); } var tm = e && e.team || null;
-  body.appendChild(h('div', { class: 'card' }, h('div', { class: 'row' }, di.photo ? h('img', { src: '/_blob/' + di.photo, alt: '', style: 'width:64px;height:64px;border-radius:50%;object-fit:cover' }) : null, teamBar(tm || ''), h('div', { class: 'grow' }, h('div', { style: 'font-size:24px;font-weight:700', text: di.name }), h('div', { class: 'muted row', style: 'gap:6px' }, flagEl(di.nat, 20), h('span', { text: countryName(di.nat) + (tm ? ' · ' + teamInfo(tm).name : '') }))), h('div', { style: 'text-align:right' }, h('div', { style: 'font-size:32px;font-weight:700', text: di.num != null ? '#' + di.num : '' }), h('div', { class: 'code', text: di.code })))));
+  body.appendChild(h('div', { class: 'card' }, h('div', { class: 'row' }, teamBar(tm || ''), h('div', { class: 'grow' }, h('div', { style: 'font-size:24px;font-weight:700', text: di.name }), h('div', { class: 'muted row', style: 'gap:6px' }, flagEl(di.nat, 20), h('span', { text: countryName(di.nat) + (tm ? ' · ' + teamInfo(tm).name : '') }))), h('div', { style: 'text-align:right' }, h('div', { style: 'font-size:32px;font-weight:700', text: di.num != null ? '#' + di.num : '' }), h('div', { class: 'code', text: di.code })))));
   body.appendChild(profileYearBar(s, true));
   if (S.pview === 'c') { careerBody(body, s.id); return; }
   if (e) { var k = h('div', { class: 'grid3', style: 'margin-bottom:12px' }); [['Standing', 'P' + e.rank], ['Points', String(e.pts)], ['Wins', String(e.wins)], ['Podiums', String(e.podiums)], ['Poles', String(e.poles)], ['Retirements', String(e.dnf)]].forEach(function (x) { k.appendChild(h('div', { class: 'card', style: 'margin:0;text-align:center' }, h('div', { style: 'font-size:22px;font-weight:700', text: x[1] }), h('div', { class: 'small muted', text: x[0] }))); }); body.appendChild(h('div', { class: 'sec' }, h('h2', { text: s.y + ' season' }))); body.appendChild(k);
@@ -162,7 +169,7 @@ function driverProfile(body, bar, s) {
 }
 function teamProfile(body, bar, s) {
   var season = getSeason(s.y), ti = teamInfo(s.id), st = season && computeStandings(season), e = st && st.byT[s.id]; body.appendChild(bar); if (!season && !isEditable(s.y)) { ensureYear(s.y).then(queueRender).catch(function () {}); }
-  body.appendChild(h('div', { class: 'card' }, h('div', { class: 'row' }, teamBar(s.id), ti.logo ? h('img', { src: '/_blob/' + ti.logo, alt: '', style: 'height:40px;max-width:90px;object-fit:contain' }) : null, h('div', { class: 'grow' }, h('div', { style: 'font-size:24px;font-weight:700', text: ti.name }), h('div', { class: 'muted row', style: 'gap:6px' }, flagEl(ti.nat, 20), h('span', { text: countryName(ti.nat) + ' · colour ' + ti.color }))))));
+  body.appendChild(h('div', { class: 'card' }, h('div', { class: 'row' }, teamBar(s.id), h('div', { class: 'grow' }, h('div', { style: 'font-size:24px;font-weight:700', text: ti.name }), h('div', { class: 'muted row', style: 'gap:6px' }, flagEl(ti.nat, 20), h('span', { text: countryName(ti.nat) }))))));
   body.appendChild(profileYearBar(s, true));
   if (S.pview === 'c') { careerBody(body, s.id, 't'); return; }
   if (e && season.hasConstructors) body.appendChild(h('div', { class: 'grid3', style: 'margin-bottom:12px' }, [['Standing', 'P' + e.rank], ['Points', String(e.pts)], ['Wins', String(e.wins)]].map(function (x) { return h('div', { class: 'card', style: 'margin:0;text-align:center' }, h('div', { style: 'font-size:22px;font-weight:700', text: x[1] }), h('div', { class: 'small muted', text: x[0] })); })));
@@ -214,40 +221,13 @@ function showOnboarding() {
   body.appendChild(favPicker()); body.appendChild(h('div', { style: 'position:sticky;bottom:12px;margin-top:16px' }, h('button', { class: 'btn pri', style: 'width:100%;min-height:48px', onclick: fin }, 'Done')));
   root.appendChild(body); document.body.appendChild(root);
 }
-var devTaps = 0;
 function openSettings() {
   var body = h('div'); function draw() { body.innerHTML = '';
     body.appendChild(h('div', { class: 'field' }, h('span', { text: 'Appearance' }), h('div', { class: 'seg', role: 'group' }, ['system', 'light', 'dark'].map(function (t) { return h('button', { 'aria-pressed': S.theme === t, onclick: function () { S.theme = t; LS.set('pw.theme', t); applyTheme(); draw(); } }, t[0].toUpperCase() + t.slice(1)); }))));
     body.appendChild(h('h2', { class: 'muted small', text: 'FAVOURITES' })); body.appendChild(favPicker());
-    body.appendChild(h('h2', { class: 'muted small', style: 'margin-top:16px', text: 'DATA' })); var seasons = Object.keys(BAKED.seasons).length;
-    body.appendChild(h('div', { class: 'small muted', text: 'Seasons up to ' + BAKED.last + ' are built in (F1DB, CC BY 4.0, read-only). ' + (isEditable(newestYear()) ? 'Later seasons come from the page database.' : 'No later season has been set up.') + ' Font: Titillium Web. Team colours are the F1 broadcast palette, not verified against an official page.' }));
-    var out = h('div', { class: 'small', style: 'margin-top:8px' }); body.appendChild(h('button', { class: 'btn sm', style: 'margin-top:8px', onclick: async function () { out.textContent = 'Loading all seasons…'; try { for (var d = 1950; d <= 2020; d += 10) await ensureYear(d); var ok = 0, dag = 0, bad = []; for (var y = 1950; y <= BAKED.last; y++) { var s = getSeason(y); if (!s) continue; var c = selfCheck(s); if (c.ok) ok++; if (c.dagger) dag++; if (!c.ok) bad.push(y); } out.textContent = 'Self-check: ' + ok + ' seasons reconcile exactly with their results (' + dag + ' use official best-results totals, marked †).' + (bad.length ? ' Not reconciled: ' + bad.join(', ') : ''); } catch (e) { out.textContent = 'Could not load every season: ' + e.message; } } }, 'Run self-check on all seasons')); body.appendChild(out);
+    body.appendChild(h('h2', { class: 'muted small', style: 'margin-top:16px', text: 'DATA' }));
+    body.appendChild(h('div', { class: 'small muted', text: 'Seasons up to ' + BAKED.last + ' are built in (F1DB, CC BY 4.0, read-only). ' + (isEditable(newestYear()) ? 'Later seasons come from the database.' : 'No later season has been set up.') + ' Font: Titillium Web. Team colours are chosen for this app, not official.' }));
     body.appendChild(h('div', { class: 'small muted', style: 'margin-top:16px;line-height:1.5', text: 'Unofficial fan project, not affiliated with Formula 1, the FIA or any team. Data: F1DB (history, CC BY 4.0), Jolpica (schedule, entries, results), OpenF1 (testing, lap data, provisional schedule), Open-Meteo (weather and places).' }));
-    body.appendChild(h('button', { class: 'btn ghost sm', style: 'margin-top:16px', onclick: function () { devTaps++; if (devTaps >= 5) { devTaps = 0; bg._close(); openDev(); } }, text: 'Version ' + versionLabel() }));
+    body.appendChild(h('div', { class: 'small muted', style: 'margin-top:16px', text: 'Version ' + versionLabel() }));
   } draw(); var bg = sheet('Settings', body);
-}
-/* ----- Live (manual) ----- */
-var LIVE = null;
-function projectLive(season, race, kind, order) {
-  function clone(withLive) { var rs = season.races.map(function (r) { var res = Object.assign({}, r.res); if (withLive && r.n === race.n) res[kind] = order.map(function (id, i) { var d = rosterForRace(season, race).filter(function (x) { return x.id === id; })[0]; return [i + 1, id, d ? d.team : '', 0, 0, 0, null, null, null]; }); return Object.assign({}, r, { res: res }); }); return Object.assign({}, season, { editable: true, rules: season.rules && season.rules.race ? Object.assign({}, DEFAULT_RULES, season.rules) : DEFAULT_RULES, races: rs, fd: null, fc: null }); }
-  return { now: computeStandings(clone(false)), proj: computeStandings(clone(true)) };
-}
-function openLive(season, race) {
-  var key = 'pw.live.' + race.key, roster = rosterForRace(season, race), kinds = sessionList(race).filter(function (s) { return s.k === 'r' || s.k === 'sp' || s.k === 'q' || s.k === 'sq'; }).map(function (s) { return s.k; });
-  var saved = jparse(LS.get(key), null); LIVE = saved && saved.order ? saved : { kind: 'r', order: [] }; if (kinds.indexOf(LIVE.kind) < 0) LIVE.kind = 'r';
-  var root = h('div', { class: 'full' }), body = h('div', { class: 'wrap', style: 'padding-top:16px' }); root.appendChild(body); layer(root);
-  function save() { LS.set(key, JSON.stringify(LIVE)); } function close() { S.sub = null; $('#layer').innerHTML = ''; render(); }
-  function draw() {
-    body.innerHTML = ''; body.appendChild(h('div', { class: 'top' }, h('button', { class: 'btn', onclick: close }, icon('back'), 'Back'), h('h1', { style: 'font-size:20px', text: 'Live (manual)' }), h('span', { class: 'pill warn' }, h('i'), 'Mode: Manual')));
-    body.appendChild(h('div', { class: 'row', style: 'margin-bottom:10px' }, h('b', { class: 'grow', text: race.name }), h('div', { class: 'seg', role: 'group' }, kinds.map(function (k) { return h('button', { 'aria-pressed': LIVE.kind === k, onclick: function () { LIVE.kind = k; LIVE.order = []; save(); draw(); } }, k === 'r' ? 'Race' : k === 'sp' ? 'Sprint' : k === 'q' ? 'Quali' : 'SQ'); }))));
-    var pickd = h('div', { class: 'live-pick' }); roster.forEach(function (d) { var di = driverInfo(d.id), used = LIVE.order.indexOf(d.id) >= 0; pickd.appendChild(h('button', { disabled: used, onclick: function () { LIVE.order.push(d.id); save(); draw(); } }, teamBar(d.team), h('span', { text: di.code }), h('span', { class: 'muted small', text: di.num != null ? '#' + di.num : '' }))); });
-    var ordc = h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'margin:0', text: 'Order (' + LIVE.order.length + '/' + roster.length + ')' }), h('button', { class: 'btn sm', disabled: !LIVE.order.length, onclick: function () { LIVE.order.pop(); save(); draw(); } }, 'Undo last'), h('button', { class: 'btn sm', disabled: !LIVE.order.length, onclick: function () { LIVE.order = []; save(); draw(); } }, 'Clear')), h('div', { class: 'row small', style: 'flex-wrap:wrap;gap:6px;margin-top:8px' }, LIVE.order.length ? LIVE.order.map(function (id, i) { return h('span', { class: 'tag' }, (i + 1) + ' ' + driverInfo(id).code); }) : h('span', { class: 'muted', text: 'Tap drivers below in finishing order, first place first.' })));
-    body.appendChild(ordc);
-    if (LIVE.order.length && (LIVE.kind === 'r' || LIVE.kind === 'sp')) { var p = projectLive(season, race, LIVE.kind, LIVE.order), prev = {}; p.now.drivers.forEach(function (d) { prev[d.id] = d.rank; }); var pc = h('div', { class: 'card tbl' }, h('div', { class: 'row', style: 'margin-bottom:6px' }, h('h2', { class: 'grow', style: 'margin:0', text: 'If it ended now' }), h('span', { class: 'prov', text: 'PROVISIONAL' }))); p.proj.drivers.slice(0, 10).forEach(function (d) { var mv = (prev[d.id] || d.rank) - d.rank; pc.appendChild(h('div', { class: 'tr' + (isFavD(d.id) ? ' fav' : '') }, h('span', { class: 'pos', text: String(d.rank) }), teamBar(d.team), h('span', { class: 'code grow', text: driverInfo(d.id).code }), h('span', { class: 'small', style: 'width:34px;text-align:right;color:' + (mv > 0 ? 'var(--ok)' : mv < 0 ? 'var(--bad)' : 'var(--mute)'), text: mv > 0 ? '▲' + mv : mv < 0 ? '▼' + (-mv) : '–' }), h('span', { class: 'pts', text: String(Math.round(d.pts * 10) / 10) }))); }); body.appendChild(pc);
-      var tc = h('div', { class: 'card tbl' }, h('h2', { text: "Constructors if it ended now" })); p.proj.teams.slice(0, 6).forEach(function (t) { tc.appendChild(h('div', { class: 'tr' + (isFavT(t.id) ? ' fav' : '') }, h('span', { class: 'pos', text: String(t.rank) }), teamBar(t.id), h('span', { class: 'grow', text: teamInfo(t.id).name }), h('span', { class: 'pts', text: String(Math.round(t.pts * 10) / 10) }))); }); body.appendChild(tc); }
-    if (DB.admin && season.editable && LIVE.order.length) body.appendChild(h('button', { class: 'btn pri', style: 'margin:0 0 12px', onclick: function () { if (window.saveSessionOrder) window.saveSessionOrder(season, race, LIVE.kind, LIVE.order).then(function () { toast('Saved as the official result'); LIVE.order = []; save(); draw(); }, function (e) { toast('Could not save: ' + e.message); }); } }, 'Save as official result'));
-    else if (!season.editable && LIVE.order.length) body.appendChild(h('div', { class: 'small muted', style: 'margin:0 0 12px', text: 'The ' + season.y + ' season is built in and read-only, so this projection stays on this device.' }));
-    body.appendChild(pickd);
-  }
-  draw();
 }

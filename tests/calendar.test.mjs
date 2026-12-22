@@ -23,13 +23,6 @@ test('an edit made while the sync runs is not lost', () => {
   assert.match(r.log, /was changed while the sync ran/);
 });
 
-test('a sync logs only the parts it changed', () => {
-  const r = runSync('jolpica-calendar', ['--calendar']), logs = Object.entries(r.store).filter(([k]) => k.startsWith('log/')).map(([, v]) => v), e = logs.find(x => x.path === 's/2027');
-  assert.ok(e && e.part === 1, 'partial entry');
-  assert.deepEqual(e.keys, ['cal']);
-  assert.ok(!('drivers' in JSON.parse(e.after)));
-});
-
 test('the circuits table corrects old coordinates and supplies exact ones for new rounds', () => {
   const r = runSync('circuit-fix', ['--calendar']), cal = r.store['s/2027'].cal, by = n => cal.find(x => x.n === n);
   assert.equal(r.status, 0, r.err);

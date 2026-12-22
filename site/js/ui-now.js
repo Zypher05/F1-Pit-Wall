@@ -13,12 +13,9 @@ function selYear() { if (S.year == null) S.year = activeYear(); return S.year; }
 function isFavD(id) { return S.fav.driver === id; }
 function isFavT(id) { return S.fav.team === id; }
 function syncStatus() { var s = DB.weather && DB.weather._status; return s && s.at ? s : null; }
-function mode() {
-  if (navigator.onLine === false) return { k: 'offline', t: 'Offline', tip: 'No connection. Showing what was loaded last.' };
-  if (DB.db && !DB.err) { var s = syncStatus(); if (s && NOW() - s.at > 12 * 36e5 && newestYear() >= FIRST_EDITABLE) return { k: 'manual', t: 'Stale', tip: 'The last automatic update was ' + fmtDT(s.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ', more than 12 hours ago. Data may be behind; an admin can press Update everything.' }; return { k: 'auto', t: 'Auto', tip: 'Calendar, teams, drivers, testing, results and weather update by themselves.' + (s ? ' Last update ' + fmtDT(s.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '.' : '') }; }
-  return { k: 'manual', t: 'Manual', tip: 'The page database is not reachable, so only built-in seasons are shown.' };
-}
-function asOfLine(extra) { var t = DB.asOf || NOW(); return h('div', { class: 'row small muted', style: 'margin:14px 0 4px;gap:8px' }, h('span', { class: 'grow' }, h('div', { text: 'Data as of ' + fmtDT(t, { hour: '2-digit', minute: '2-digit' }) + ' · ' + (extra ? extra + ' · ' : '') + (syncStatus() ? 'auto-updated ' + fmtDT(syncStatus().at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' · ' : '') + 'F1DB to ' + BAKED.last + (DB.seasons && Object.keys(DB.seasons).length ? ' + page database' : '') }), freshLine()), h('button', { class: 'btn sm ghost', 'aria-label': 'Refresh', onclick: function () { FC.key = null; SC = {}; DB.seasonCache = {}; render(); toast('Refreshed'); } }, icon('refresh'), 'Refresh')); }
+function refreshData() { if (!DB.db) return; DB.db.reload().then(function (ok) { FC.key = null; SC = {}; render(); toast(ok ? 'Data reloaded' : 'Could not reload the data'); }); }
+/* one line on where the data comes from and how old it is, with a reload button when there is a database */
+function asOfLine(extra) { var f = freshness(); return h('div', { class: 'row small muted', style: 'margin:14px 0 4px;gap:8px' }, h('span', { class: 'grow' }, extra ? h('div', { text: extra }) : null, f.level === 'ok' ? freshLine() : null), DB.db ? h('button', { class: 'btn sm ghost', onclick: refreshData }, icon('refresh'), 'Reload data') : null); }
 function dnote() { return DB.err && newestYear() >= FIRST_EDITABLE ? h('div', { class: 'msg err', text: DB.err }) : (DB.err ? h('div', { class: 'msg', text: DB.err }) : null); }
 
 /* ----- position-likelihood lanes (reused for race forecast and championship final positions) ----- */
@@ -54,7 +51,7 @@ function buildShell() {
   var nav = h('nav', { class: 'nav', 'aria-label': 'Sections', id: 'nav' }); document.body.appendChild(h('main', { class: 'wrap', id: 'view', tabindex: '-1' })); document.body.appendChild(nav); document.body.appendChild(h('div', { id: 'layer' }));
 }
 function renderNav() {
-  var nav = $('#nav'); nav.innerHTML = ''; var tabs = TABS.slice(); if (DB.admin || window.PW_AUTH) tabs.push(['admin', 'Admin', 'admin']);
+  var nav = $('#nav'); nav.innerHTML = ''; var tabs = TABS.slice(); if (window.PWDB) tabs.push(['admin', 'Admin', 'admin']);
   tabs.forEach(function (t) { nav.appendChild(h('button', { 'aria-current': S.tab === t[0] ? 'page' : null, onclick: function () { go(t[0]); } }, icon(t[2]), h('span', { text: t[1] }))); });
 }
 function go(tab) { S.tab = tab; S.sub = null; location.hash = tab; render(); window.scrollTo(0, 0); }
@@ -142,16 +139,15 @@ function raceCard(season, race, now) {
     else if (nxt) card.appendChild(h('div', { style: 'margin:12px 0 4px' }, h('div', { class: 'muted small', text: (nxt.st === 'live' ? 'Live now: ' : 'Next: ') + SESS[nxt.s.k] }), h('div', { class: 'cd', 'data-cd': nxt.s.t, 'data-live': nxt.st === 'live' ? '1' : '', text: nxt.st === 'live' ? 'Live' : fmtCD(nxt.s.t - now) })));
     sess.forEach(function (s) { card.appendChild(sessRow(race, s, now, true)); });
     card.appendChild(h('div', { class: 'small muted', style: 'margin-top:8px', text: 'Times in your time zone (' + devTZ + ').' + weatherFoot(race) }));
-    if (nxt && nxt.st === 'live' || raceSt === 'awaiting') card.appendChild(h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn pri', onclick: function () { openLive(season, race); } }, 'Live (manual)')));
   } else {
     card.appendChild(h('div', { style: 'margin:12px 0 4px' }, h('div', { class: 'muted small', text: rs ? fmtDT(rs, { weekday: 'long', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Date to be set' }), rs ? h('div', { class: 'cd', 'data-cd': rs, text: fmtCD(rs - now) }) : null));
   }
   return card;
 }
 function renderNow(v) {
-  var y = activeYear(), season = getSeason(y), now = NOW(), m = mode();
-  var fr = freshness(); v.appendChild(topBar('Now', h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'pill ' + (m.k === 'offline' ? 'warn' : ''), title: m.tip }, h('i'), 'Mode: ' + m.t), fr.level !== 'ok' ? freshPill() : null))); if (fr.level !== 'ok') v.appendChild(freshLine());
-  var dn = dnote(); if (dn) v.appendChild(dn);
+  var y = activeYear(), season = getSeason(y), now = NOW();
+  var fr = freshness(); v.appendChild(topBar('Now')); if (fr.level !== 'ok') v.appendChild(freshLine());
+  var dn = fr.level === 'ok' || !isEditable(y) ? dnote() : null; if (dn) v.appendChild(dn);
   if (!season) { v.appendChild(h('div', { class: 'msg', text: 'Loading the ' + y + ' season…' })); ensureYear(y).then(queueRender); return; }
   var race = nextRace(season), started = season.races.some(function (r) { return r.res.r && r.res.r.length; }), ps = started ? null : prevSeasonFor(y);
   var sess = race ? sessionList(race) : [], ws = race ? weekStart(race) : null, first = sess.length ? sess[0].t : (race ? raceStart(race) : null);
@@ -162,17 +158,17 @@ function renderNow(v) {
   else if (!season.races.length) {
     v.appendChild(h('div', { class: 'card' }, h('h2', { text: y + ' calendar' }), h('div', { class: 'muted', text: 'The ' + y + ' calendar is not published yet. It is picked up automatically as soon as it is.' }), DB.admin ? h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn pri', onclick: function () { go('admin'); } }, 'Open Admin')) : null));
   } else {
-    var st = computeStandings(season), ch = st.drivers[0];
-    v.appendChild(h('div', { class: 'card' }, h('h2', { text: y + ' season complete' }), h('div', { style: 'font-size:22px;font-weight:700', text: ch ? driverInfo(ch.id).name + ' is champion' : 'No results yet' }), h('div', { class: 'muted', text: 'The ' + (y + 1) + ' season is added automatically once its calendar is published.' }), DB.admin ? h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn pri', onclick: function () { go('admin'); } }, 'Open Admin')) : null));
+    v.appendChild(recapCard(season));
+    v.appendChild(h('div', { class: 'msg' }, 'The ' + (y + 1) + ' season is added automatically once its calendar is published.', DB.admin ? h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn pri', onclick: function () { go('admin'); } }, 'Open Admin')) : null));
   }
   var last = lastRace(season), lastSeason = season; if (!last && ps) { last = lastRace(ps); lastSeason = ps; }
   if (last) v.appendChild(lastRaceCard(lastSeason, last));
   if (showPreview) { v.appendChild(duelsCard(season, race)); v.appendChild(battlesCard(season, race, 4, 'Mini races to watch')); }
   if (!started && ps) v.appendChild(recapCard(ps));
   if (S.fav.driver) v.appendChild(myDriverCard(season, race));
-  v.appendChild(asOfLine(''));
+  v.appendChild(asOfLine());
 }
-function weatherFoot(race) { var w = DB.weather[race.key]; return w ? ' Forecast updated ' + fmtDT(w.at, { hour: '2-digit', minute: '2-digit' }) + ', source: ' + (w.source || 'forecast') + '.' : ' “est.” marks climate estimates for this time of year; live forecasts cannot be fetched from a published page.'; }
+function weatherFoot(race) { var w = DB.weather[race.key]; return w ? ' Weather forecast updated ' + fmtDT(w.at, { hour: '2-digit', minute: '2-digit' }) + ', source: ' + (w.source || 'forecast') + '.' : ' “est.” marks typical conditions for this time of year, not a forecast.'; }
 function myDriverCard(season, race) {
   var id = S.fav.driver, st = computeStandings(season), d = st.byD[id]; var di = driverInfo(id), tm = d && d.team || null;
   var c = h('div', { class: 'card fav' }, h('h2', { text: 'My driver' }));
@@ -190,7 +186,11 @@ function renderForecast(v) {
   v.appendChild(topBar('Forecast')); var dn = dnote(); if (dn) v.appendChild(dn);
   var y = activeYear(), season = getSeason(y); if (!season) { v.appendChild(h('div', { class: 'msg', text: 'Loading the ' + y + ' season…' })); ensureYear(y).then(queueRender); return; }
   var race = nextRace(season);
-  if (!race) { var st = computeStandings(season); v.appendChild(h('p', { class: 'sub', text: 'The ' + y + ' season is complete; final positions are certain.' })); var rows = st.drivers.map(function (d) { var p = new Float32Array(st.drivers.length); p[d.rank - 1] = 1; var di = driverInfo(d.id); return { id: d.id, pos: p, label: di.code, num: di.num, flag: di.nat, bar: teamBar(d.team), color: tcol(d.team), fav: isFavD(d.id), stats: [['Final rank', 'P' + d.rank], ['Points', d.pts + '']] }; }); v.appendChild(lanes(rows, { id: 'final' })); return; }
+  if (!race) {
+    var st = computeStandings(season), ch = st.drivers[0];
+    v.appendChild(h('div', { class: 'card' }, h('h2', { text: y + ' season over' }), h('div', { style: 'font-size:20px;font-weight:700', text: ch ? driverInfo(ch.id).name + ' is champion' : 'No results yet' }), h('div', { class: 'muted', text: 'Race forecasts return with the next calendar. Below is how the model did this season.' })));
+    v.appendChild(accuracyCard(season)); v.appendChild(asOfLine()); return;
+  }
   v.appendChild(h('p', { class: 'sub', text: 'Each row is a driver: the tallest, outlined square is the most likely finish. Tap a row for numbers.' }));
   var fc = FC.cur; ensureForecast(season, race);
   var hd = h('div', { class: 'card' }, raceHead(race, y)); var basis = []; ['fp1', 'fp2', 'fp3'].forEach(function (k) { if (race.res[k] && race.res[k].length) basis.push(k); });
@@ -199,7 +199,7 @@ function renderForecast(v) {
   v.appendChild(hd);
   if (!fc || !fc.res) { v.appendChild(h('div', { class: 'msg', text: fc && fc.status === 'error' ? 'The forecast could not run on this device: ' + fc.error : 'Running the race simulation…' })); return; }
   var res = fc.res, drivers = res.drivers.slice();
-  v.appendChild(h('div', { class: 'small muted', style: 'margin:-6px 0 10px', text: (fc.status === 'refining' ? 'Quick estimate (' + res.N.toLocaleString() + ' runs), refining…' : res.N.toLocaleString() + ' simulated races') + ' · data as of ' + fmtDT(DB.asOf || NOW(), { hour: '2-digit', minute: '2-digit' }) }));
+  v.appendChild(h('div', { class: 'small muted', style: 'margin:-6px 0 10px', text: (fc.status === 'refining' ? 'Quick estimate (' + res.N.toLocaleString() + ' runs), refining…' : res.N.toLocaleString() + ' simulated races') }));
   var pod = drivers.slice().sort(function (a, b) { return b.pPod - a.pPod; }).slice(0, 3).sort(function (a, b) { return a.ePos - b.ePos; });
   var pd = h('div', { class: 'podium' }); pod.forEach(function (d, i) { var di = driverInfo(d.id); pd.appendChild(h('div', { class: 'p' }, h('div', { class: 'small muted', text: 'Podium ' + (i + 1) }), h('div', { class: 'big', text: di.code }), h('div', { class: 'small muted', text: pct(d.pPod) + ' podium' }))); }); v.appendChild(pd);
   v.appendChild(h('div', { class: 'sec' }, h('h2', { text: 'Race finish' }))); v.appendChild(lanes(driverRows(res, 'pos', season), { id: 'race', zone: 3 }));
@@ -209,5 +209,6 @@ function renderForecast(v) {
   var st2 = computeStandings(season);
   v.appendChild(h('div', { class: 'sec' }, h('h2', { text: "Drivers' championship, final positions" }))); v.appendChild(scenariosCard(season, st2, 'drivers')); v.appendChild(lanes(driverRows(res, 'title', season), { id: 'title', zone: 1 }));
   v.appendChild(h('div', { class: 'sec' }, h('h2', { text: "Constructors' championship, final positions" }))); v.appendChild(scenariosCard(season, st2, 'teams')); v.appendChild(lanes(teamRows(res), { id: 'ctitle', zone: 1 }));
+  v.appendChild(accuracyCard(season));
   v.appendChild(asOfLine('Monte Carlo model, fitted on 2019–2025'));
 }

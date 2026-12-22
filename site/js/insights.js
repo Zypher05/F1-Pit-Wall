@@ -1,5 +1,5 @@
 'use strict';
-/* ===== Insights (1.2): title scenarios, forecast accuracy, freshness, form, teammate head-to-head, movers, lap chart, tyres, calendar export, other points systems ===== */
+/* ===== Insights (1.2): title scenarios, forecast accuracy, freshness, form, teammate head-to-head, movers, lap chart, tyres, calendar subscription ===== */
 
 /* ----- 1. title scenarios: exact margins for the next round, plus readable position examples ----- */
 function weekendMax(season, r, kind) { var R = season.rules; if (kind === 'teams') return (R.race[0] || 0) + (R.race[1] || 0) + (R.flPoint ? 1 : 0) + (r.fmt === 'sprint' ? (R.sprint[0] || 0) + (R.sprint[1] || 0) : 0); return maxRacePoints(season, r); }
@@ -102,7 +102,6 @@ function freshness() {
   if (season) { season.races.forEach(function (r) { var t = raceStart(r); if (t && now > t + 5 * 36e5 && now < t + 7 * 864e5 && !(r.res.r && r.res.r.length)) { out.level = out.level === 'bad' ? 'bad' : 'warn'; out.bits.push(r.short + ' result still missing'); } }); }
   return out;
 }
-function freshPill() { var f = freshness(); return h('span', { class: 'pill ' + (f.level === 'ok' ? 'ok' : 'warn'), style: f.level === 'bad' ? 'border-color:var(--bad)' : '', title: f.bits.join(' · ') }, h('i', { style: f.level === 'bad' ? 'background:var(--bad)' : '' }), f.level === 'ok' ? 'Data fresh' : f.level === 'warn' ? 'Check data' : 'Data stale'); }
 function freshLine() { var f = freshness(); return h('div', { class: 'small', style: 'margin:2px 0 0;color:' + (f.level === 'ok' ? 'var(--mute)' : f.level === 'warn' ? 'var(--warn)' : 'var(--bad)') }, h('span', { text: (f.level === 'ok' ? '● ' : '▲ ') + f.bits.join(' · ') })); }
 
 /* ----- 6. form: last five weekends against the season average ----- */
@@ -199,7 +198,7 @@ function lapChart(race, D) {
   var W = Math.max(320, Math.min(760, (window.innerWidth || 700) - 40)), rowH = 16, Hh = N * rowH + 40, L = 34, R = 44, T = 10, B = 24, ns = 'http://www.w3.org/2000/svg';
   var xs = function (l) { return L + (W - L - R) * l / X; }, ys = function (p) { return T + (p - 1) * (Hh - T - B) / Math.max(1, N - 1); };
   var html = '', seen = {}, sel = S.lapSel || null;
-  D.sc.forEach(function (s) { html += '<rect x="' + xs(s.a - 1) + '" y="' + T + '" width="' + Math.max(2, xs(s.b) - xs(s.a - 1)) + '" height="' + (Hh - T - B) + '" fill="' + (s.v ? 'var(--warn)' : 'var(--warn)') + '" opacity="' + (s.v ? 0.1 : 0.2) + '"/><text x="' + (xs(s.a - 1) + 2) + '" y="' + (T + 10) + '" style="font-size:10px;fill:var(--warn)">' + (s.v ? 'VSC' : 'SC') + '</text>'; });
+  D.sc.forEach(function (s) { html += '<rect x="' + xs(s.a - 1) + '" y="' + T + '" width="' + Math.max(2, xs(s.b) - xs(s.a - 1)) + '" height="' + (Hh - T - B) + '" fill="var(--warn)" opacity="' + (s.v ? 0.1 : 0.2) + '"/><text x="' + (xs(s.a - 1) + 2) + '" y="' + (T + 10) + '" style="font-size:10px;fill:var(--warn)">' + (s.v ? 'VSC' : 'SC') + '</text>'; });
   D.red.forEach(function (l) { html += '<line x1="' + xs(l) + '" x2="' + xs(l) + '" y1="' + T + '" y2="' + (Hh - B) + '" stroke="var(--bad)" stroke-width="2"/>'; });
   for (var p = 1; p <= N; p++) if (p === 1 || p % 5 === 0) html += '<text x="' + (L - 6) + '" y="' + (ys(p) + 4) + '" text-anchor="end">' + p + '</text>';
   for (var l = 0; l <= X; l += (X > 40 ? 10 : 5)) html += '<text x="' + xs(l) + '" y="' + (Hh - 6) + '" text-anchor="middle">' + l + '</text>';
@@ -232,52 +231,12 @@ function raceDetailCard(season, race) {
   return c;
 }
 
-/* ----- 9. calendar: download and subscription ----- */
-function icsEsc(s) { return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n'); }
-function icsTime(ms) { return new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z'; }
-function buildIcs(season) {
-  var L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Pit Wall//F1 ' + season.y + '//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:F1 ' + season.y + ' (Pit Wall)', 'X-PUBLISHED-TTL:PT6H'], stamp = icsTime(NOW());
-  season.races.forEach(function (r) { sessionList(r).forEach(function (s) { L.push('BEGIN:VEVENT', 'UID:' + season.y + '-' + pad(r.n) + '-' + s.k + '@pitwall', 'DTSTAMP:' + stamp, 'DTSTART:' + icsTime(s.t), 'DTEND:' + icsTime(s.t + SESS_DUR[s.k] * 60000), 'SUMMARY:' + icsEsc('F1 ' + (r.short || r.name) + ': ' + SESS[s.k]), 'LOCATION:' + icsEsc(r.circuit.name + (r.circuit.place ? ', ' + r.circuit.place : '')), 'DESCRIPTION:' + icsEsc('Round ' + r.n + ' of ' + season.y), 'END:VEVENT'); }); });
-  (season.testing || []).forEach(function (t, i) { if (!t.start) return; var a = isoMs(t.start), b = t.end ? isoMs(t.end) : a + 9 * 36e5; L.push('BEGIN:VEVENT', 'UID:' + season.y + '-test-' + i + '@pitwall', 'DTSTAMP:' + stamp, 'DTSTART:' + icsTime(a), 'DTEND:' + icsTime(b), 'SUMMARY:' + icsEsc('F1 ' + (t.label || 'Pre-season testing')), 'LOCATION:' + icsEsc(t.place || ''), 'END:VEVENT'); });
-  L.push('END:VCALENDAR'); return L.map(function (l) { var o = [], s = l; while (s.length > 74) { o.push(s.slice(0, 74)); s = ' ' + s.slice(74); } o.push(s); return o.join('\r\n'); }).join('\r\n') + '\r\n';
-}
+/* ----- 9. calendar subscription (the feed itself is supabase/functions/calendar) ----- */
 function calSubUrl(y) { var c = window.PITWALL_CONFIG; return c && c.url && !/YOUR-/.test(c.url) ? c.url.replace(/^https?:\/\//, 'webcal://') + '/functions/v1/calendar?year=' + y : null; }
 function calendarButtons(season) {
-  var has = season.races.some(function (r) { return sessionList(r).length; }) || (season.testing || []).some(function (t) { return t.start; }); if (!has) return null;
-  var row = h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap;margin:0 0 10px' });
-  var sub = season.editable ? calSubUrl(season.y) : null;
-  if (sub) row.appendChild(h('a', { class: 'btn sm pri', href: sub, title: 'Adds a calendar that follows schedule changes by itself' }, 'Subscribe in Calendar'));
-  row.appendChild(h('button', { class: 'btn sm', onclick: function () { var b = new Blob([buildIcs(season)], { type: 'text/calendar' }), a = h('a', { href: URL.createObjectURL(b), download: 'F1 ' + season.y + ' Pit Wall.ics' }); document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000); } }, 'Download .ics'));
-  if (sub) row.appendChild(h('button', { class: 'btn sm ghost', onclick: function () { var u = sub.replace(/^webcal/, 'https'); (navigator.clipboard ? navigator.clipboard.writeText(u) : Promise.reject()).then(function () { toast('Link copied'); }, function () { prompt('Calendar link', u); }); } }, 'Copy link'));
-  return row;
-}
-
-/* ----- 11. the season under other points systems ----- */
-var ALT_SYS = [
-  { k: 'now', t: 'As scored' },
-  { k: '2010', t: '2010–2018', race: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1] },
-  { k: '2003', t: '2003–2009', race: [10, 8, 6, 5, 4, 3, 2, 1] },
-  { k: '1991', t: '1991–2002', race: [10, 6, 4, 3, 2, 1] },
-  { k: '1961', t: '1961–1990', race: [9, 6, 4, 3, 2, 1] },
-  { k: 'medal', t: 'Most wins' }
-];
-function altStandings(season, sysK) {
-  var sys = ALT_SYS.filter(function (s) { return s.k === sysK; })[0] || ALT_SYS[0], st = computeStandings(season); if (sys.k === 'now') return st.drivers.map(function (d) { return { id: d.id, team: d.team, pts: d.pts, rank: d.rank, act: d.rank }; });
-  var P = {}, C = {}; st.drivers.forEach(function (d) { P[d.id] = 0; C[d.id] = []; });
-  season.races.forEach(function (r) { (r.res.r || []).forEach(function (x) { if (P[x[1]] == null) { P[x[1]] = 0; C[x[1]] = []; } if (typeof x[0] !== 'number') return; C[x[1]][x[0] - 1] = (C[x[1]][x[0] - 1] || 0) + 1; if (sys.race) P[x[1]] += sys.race[x[0] - 1] || 0; }); });
-  var actR = {}; st.drivers.forEach(function (d) { actR[d.id] = d.rank; });
-  var l = Object.keys(P).map(function (id) { return { id: id, team: (st.byD[id] || {}).team, pts: P[id], c: C[id], act: actR[id] }; });
-  l.sort(function (a, b) { return (sys.k === 'medal' ? 0 : b.pts - a.pts) || cmpCounts(a.c, b.c) || (a.act || 99) - (b.act || 99); }); l.forEach(function (e, i) { e.rank = i + 1; if (sys.k === 'medal') e.pts = (e.c[0] || 0); }); return l;
-}
-function altPointsCard(season) {
-  var c = h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:8px;flex-wrap:wrap' }, h('h2', { class: 'grow', style: 'margin:0', text: 'Other points systems' }))), k = S.altSys || '2003';
-  var sel = h('select', { 'aria-label': 'Points system', onchange: function () { S.altSys = sel.value; render(); } }); ALT_SYS.slice(1).forEach(function (s) { sel.appendChild(h('option', { value: s.k, selected: s.k === k ? '' : null }, s.t)); }); c.firstChild.appendChild(sel);
-  if (!season.races.some(function (r) { return r.res.r && r.res.r.length; })) { c.appendChild(h('div', { class: 'muted', text: 'Shown once races have results.' })); return c; }
-  var l = altStandings(season, k), t = h('div', { class: 'tbl' }), sys = ALT_SYS.filter(function (s) { return s.k === k; })[0];
-  l.slice(0, 10).forEach(function (e) { var d = (e.act || 0) - e.rank; t.appendChild(h('div', { class: 'tr' + (isFavD(e.id) ? ' fav' : '') }, h('span', { class: 'pos', text: String(e.rank) }), teamBar(e.team || ''), h('span', { class: 'code grow', text: driverInfo(e.id).name }), h('span', { class: 'small', style: 'width:52px;text-align:right;color:' + (d > 0 ? 'var(--ok)' : d < 0 ? 'var(--bad)' : 'var(--mute)'), text: e.act ? (d > 0 ? '▲' + d : d < 0 ? '▼' + (-d) : '=') : '' }), h('span', { class: 'pts', text: String(e.pts) + (k === 'medal' ? ' W' : '') }))); });
-  c.appendChild(t);
-  var champ = l[0], actual = l.filter(function (e) { return e.act === 1; })[0];
-  c.appendChild(h('div', { class: 'small', style: 'margin-top:8px;font-weight:600', text: champ && actual && champ.id !== actual.id ? driverInfo(champ.id).name + ' would be champion instead of ' + driverInfo(actual.id).name + '.' : 'Same champion' + (champ ? ': ' + driverInfo(champ.id).name : '') + '.' }));
-  c.appendChild(h('div', { class: 'small muted', style: 'margin-top:4px', text: (sys.race ? sys.race.join('-') + ' for the race only: no sprints, no fastest-lap point, every result counts (older seasons dropped their worst results; that is left out). ' : 'Ranked by wins, then 2nds, 3rds… ') + '▲/▼ compares with the real standings.' }));
-  return c;
+  var has = season.races.some(function (r) { return sessionList(r).length; }) || (season.testing || []).some(function (t) { return t.start; }), sub = has && season.editable ? calSubUrl(season.y) : null;
+  if (!sub) return null;
+  return h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap;margin:0 0 10px' },
+    h('a', { class: 'btn sm pri', href: sub, title: 'Adds a calendar that follows schedule changes by itself' }, 'Subscribe in Calendar'),
+    h('button', { class: 'btn sm ghost', onclick: function () { var u = sub.replace(/^webcal/, 'https'); (navigator.clipboard ? navigator.clipboard.writeText(u) : Promise.reject()).then(function () { toast('Link copied'); }, function () { prompt('Calendar link', u); }); } }, 'Copy link'));
 }
