@@ -185,30 +185,35 @@ function tick() { var now = NOW(); document.querySelectorAll('[data-cd]').forEac
 function renderForecast(v) {
   v.appendChild(topBar('Forecast')); var dn = dnote(); if (dn) v.appendChild(dn);
   var y = activeYear(), season = getSeason(y); if (!season) { v.appendChild(h('div', { class: 'msg', text: 'Loading the ' + y + ' season…' })); ensureYear(y).then(queueRender); return; }
-  var race = nextRace(season);
+  var race = nextRace(season), sec = S.fcSec || 'race';
+  v.appendChild(h('div', { style: 'display:flex;justify-content:center;margin-bottom:12px' }, h('div', { class: 'seg', role: 'group', 'aria-label': 'Forecast section' }, [['race', 'Race'], ['season', 'Season']].map(function (o) { return h('button', { 'aria-pressed': sec === o[0], onclick: function () { S.fcSec = o[0]; render(); window.scrollTo(0, 0); } }, o[1]); }))));
   if (!race) {
     var st = computeStandings(season), ch = st.drivers[0];
-    v.appendChild(h('div', { class: 'card' }, h('h2', { text: y + ' season over' }), h('div', { style: 'font-size:20px;font-weight:700', text: ch ? driverInfo(ch.id).name + ' is champion' : 'No results yet' }), h('div', { class: 'muted', text: 'Race forecasts return with the next calendar. Below is how the model did this season.' })));
-    v.appendChild(accuracyCard(season)); v.appendChild(asOfLine()); return;
+    if (sec === 'season') { v.appendChild(h('div', { class: 'card' }, h('h2', { text: y + ' season over' }), h('div', { style: 'font-size:20px;font-weight:700', text: ch ? driverInfo(ch.id).name + ' is champion' : 'No results yet' }), h('div', { class: 'muted', text: 'Title forecasts return with the next calendar.' }))); v.appendChild(scenariosCard(season, st, 'drivers')); if (season.hasConstructors) v.appendChild(scenariosCard(season, st, 'teams')); }
+    else { v.appendChild(h('div', { class: 'msg', text: 'Race forecasts return with the next calendar. Below is how the model did in ' + y + '.' })); v.appendChild(accuracyCard(season)); }
+    v.appendChild(asOfLine()); return;
   }
   v.appendChild(h('p', { class: 'sub', text: 'Each row is a driver: the tallest, outlined square is the most likely finish. Tap a row for numbers.' }));
   var fc = FC.cur; ensureForecast(season, race);
   var hd = h('div', { class: 'card' }, raceHead(race, y)); var basis = []; ['fp1', 'fp2', 'fp3'].forEach(function (k) { if (race.res[k] && race.res[k].length) basis.push(k); });
   var wk = (race.res.fp1 || race.res.fp2 || race.res.fp3 ? 'practice' : '') + (race.res.sq ? ' + sprint qualifying' : '') + (race.res.sp ? ' + sprint' : '');
   hd.appendChild(h('div', { class: 'small muted', style: 'margin-top:8px', text: (race.res.g && race.res.g.length) || (race.res.q && race.res.q.length) ? 'Starting grid known' : (wk ? 'Using ' + wk.replace(/^ \+ /, '') + ' so far' : 'Based on form this season and track record') + (race.n === 1 && season.testing && season.testing.length ? ' + pre-season testing' : '') }));
-  v.appendChild(hd);
+  if (sec === 'race') v.appendChild(hd);
   if (!fc || !fc.res) { v.appendChild(h('div', { class: 'msg', text: fc && fc.status === 'error' ? 'The forecast could not run on this device: ' + fc.error : 'Running the race simulation…' })); return; }
   var res = fc.res, drivers = res.drivers.slice();
   v.appendChild(h('div', { class: 'small muted', style: 'margin:-6px 0 10px', text: (fc.status === 'refining' ? 'Quick estimate (' + res.N.toLocaleString() + ' runs), refining…' : res.N.toLocaleString() + ' simulated races') }));
+  if (sec === 'race') {
   var pod = drivers.slice().sort(function (a, b) { return b.pPod - a.pPod; }).slice(0, 3).sort(function (a, b) { return a.ePos - b.ePos; });
   var pd = h('div', { class: 'podium' }); pod.forEach(function (d, i) { var di = driverInfo(d.id); pd.appendChild(h('div', { class: 'p' }, h('div', { class: 'small muted', text: 'Podium ' + (i + 1) }), h('div', { class: 'big', text: di.code }), h('div', { class: 'small muted', text: pct(d.pPod) + ' podium' }))); }); v.appendChild(pd);
   v.appendChild(h('div', { class: 'sec' }, h('h2', { text: 'Race finish' }))); v.appendChild(lanes(driverRows(res, 'pos', season), { id: 'race', zone: 3 }));
   var tb = h('div', { class: 'card tbl' }, h('h2', { text: 'Win · podium · points' })); drivers.sort(function (a, b) { return b.pWin - a.pWin || a.ePos - b.ePos; }).slice(0, 10).forEach(function (d) { var di = driverInfo(d.id), tm = fc.spec.target.drivers.filter(function (x) { return x.id === d.id; })[0].team; tb.appendChild(h('div', { class: 'tr' + (isFavD(d.id) ? ' fav' : '') }, teamBar(tm), h('span', { class: 'code grow', text: di.code }), h('span', { style: 'width:56px;text-align:right', text: pct(d.pWin) }), h('span', { style: 'width:56px;text-align:right', text: pct(d.pPod) }), h('span', { style: 'width:56px;text-align:right', text: pct(d.pPts) }))); });
   tb.insertBefore(h('div', { class: 'tr small muted' }, h('span', { class: 'grow' }), h('span', { style: 'width:56px;text-align:right', text: 'Win' }), h('span', { style: 'width:56px;text-align:right', text: 'Podium' }), h('span', { style: 'width:56px;text-align:right', text: 'Points' })), tb.children[1]); v.appendChild(tb);
   v.appendChild(battlesCard(season, race, 5));
+  v.appendChild(accuracyCard(season));
+  } else {
   var st2 = computeStandings(season);
   v.appendChild(h('div', { class: 'sec' }, h('h2', { text: "Drivers' championship, final positions" }))); v.appendChild(scenariosCard(season, st2, 'drivers')); v.appendChild(lanes(driverRows(res, 'title', season), { id: 'title', zone: 1 }));
   v.appendChild(h('div', { class: 'sec' }, h('h2', { text: "Constructors' championship, final positions" }))); v.appendChild(scenariosCard(season, st2, 'teams')); v.appendChild(lanes(teamRows(res), { id: 'ctitle', zone: 1 }));
-  v.appendChild(accuracyCard(season));
+  }
   v.appendChild(asOfLine('Monte Carlo model, fitted on 2019–2025'));
 }
